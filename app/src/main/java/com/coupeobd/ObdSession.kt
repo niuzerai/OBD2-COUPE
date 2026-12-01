@@ -9,27 +9,44 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 
 data class Row(val name: String, val value: String, val unit: String)
 
+data class TimeSample(val timeMs: Long, val value: Double)
+
+enum class PidCategory(val label: String) {
+    CLASSIC("Classique"),
+    MECHANICAL("Mécanique"),
+    ELECTRONIC("Électronique")
+}
+
 class PidDef(
     val pid: Int,
     val name: String,
+    val labelFr: String,
     val unit: String,
+    val category: PidCategory,
     val minBytes: Int,
     val slow: Boolean,
     val numeric: ((IntArray) -> Double)?,
     val text: ((IntArray) -> String)?
 )
 
-/** Paramètres OBD-II standard (mode 01), mêmes noms de colonnes que python-OBD. */
 object Pids {
     private fun num(
-        pid: Int, name: String, unit: String, minBytes: Int = 1, slow: Boolean = false,
+        pid: Int,
+        name: String,
+        labelFr: String,
+        unit: String,
+        category: PidCategory,
+        minBytes: Int = 1,
+        slow: Boolean = false,
         f: (IntArray) -> Double
-    ) = PidDef(pid, name, unit, minBytes, slow, f, null)
+    ) = PidDef(pid, name, labelFr, unit, category, minBytes, slow, f, null)
 
     private fun word(d: IntArray): Int = d[0] * 256 + d[1]
 
@@ -42,75 +59,108 @@ object Pids {
         else -> "Inconnu ($c)"
     }
 
+    private fun obdStandard(c: Int): String = when (c) {
+        1 -> "OBD-II (CARB)"
+        2 -> "OBD (EPA)"
+        3 -> "OBD + OBD-II"
+        4 -> "OBD-I"
+        6 -> "EOBD (Europe)"
+        7 -> "EOBD + OBD-II"
+        8 -> "EOBD + OBD"
+        9 -> "EOBD + OBD + OBD-II"
+        else -> "Norme ($c)"
+    }
+
     val all: List<PidDef> = listOf(
-        PidDef(0x03, "FUEL_STATUS", "", 1, true, null, { fuelStatus(it[0]) }),
-        num(0x04, "ENGINE_LOAD", "%") { it[0] * 100.0 / 255 },
-        num(0x05, "COOLANT_TEMP", "°C", slow = true) { it[0] - 40.0 },
-        num(0x06, "SHORT_FUEL_TRIM_1", "%") { it[0] * 100.0 / 128 - 100 },
-        num(0x07, "LONG_FUEL_TRIM_1", "%") { it[0] * 100.0 / 128 - 100 },
-        num(0x08, "SHORT_FUEL_TRIM_2", "%") { it[0] * 100.0 / 128 - 100 },
-        num(0x09, "LONG_FUEL_TRIM_2", "%") { it[0] * 100.0 / 128 - 100 },
-        num(0x0A, "FUEL_PRESSURE", "kPa") { it[0] * 3.0 },
-        num(0x0B, "INTAKE_PRESSURE", "kPa") { it[0].toDouble() },
-        num(0x0C, "RPM", "tr/min", 2) { word(it) / 4.0 },
-        num(0x0D, "SPEED", "km/h") { it[0].toDouble() },
-        num(0x0E, "TIMING_ADVANCE", "°") { it[0] / 2.0 - 64 },
-        num(0x0F, "INTAKE_TEMP", "°C", slow = true) { it[0] - 40.0 },
-        num(0x10, "MAF", "g/s", 2) { word(it) / 100.0 },
-        num(0x11, "THROTTLE_POS", "%") { it[0] * 100.0 / 255 },
-        num(0x14, "O2_B1S1", "V") { it[0] / 200.0 },
-        num(0x15, "O2_B1S2", "V") { it[0] / 200.0 },
-        num(0x16, "O2_B1S3", "V") { it[0] / 200.0 },
-        num(0x17, "O2_B1S4", "V") { it[0] / 200.0 },
-        num(0x18, "O2_B2S1", "V") { it[0] / 200.0 },
-        num(0x19, "O2_B2S2", "V") { it[0] / 200.0 },
-        num(0x1F, "RUN_TIME", "s", 2, true) { word(it).toDouble() },
-        num(0x21, "DISTANCE_W_MIL", "km", 2, true) { word(it).toDouble() },
-        num(0x2F, "FUEL_LEVEL", "%", slow = true) { it[0] * 100.0 / 255 },
-        num(0x30, "WARMUPS_SINCE_DTC_CLEAR", "", slow = true) { it[0].toDouble() },
-        num(0x31, "DISTANCE_SINCE_DTC_CLEAR", "km", 2, true) { word(it).toDouble() },
-        num(0x33, "BAROMETRIC_PRESSURE", "kPa", slow = true) { it[0].toDouble() },
-        num(0x42, "CONTROL_MODULE_VOLTAGE", "V", 2, true) { word(it) / 1000.0 },
-        num(0x43, "ABSOLUTE_LOAD", "%", 2) { word(it) * 100.0 / 255 },
-        num(0x44, "COMMANDED_EQUIV_RATIO", "", 2) { word(it) / 32768.0 },
-        num(0x45, "RELATIVE_THROTTLE_POS", "%") { it[0] * 100.0 / 255 },
-        num(0x46, "AMBIANT_AIR_TEMP", "°C", slow = true) { it[0] - 40.0 },
-        num(0x5C, "OIL_TEMP", "°C", slow = true) { it[0] - 40.0 }
+        PidDef(0x03, "FUEL_STATUS", "État carburant", "", PidCategory.ELECTRONIC, 1, true, null, { fuelStatus(it[0]) }),
+        num(0x04, "ENGINE_LOAD", "Charge moteur", "%", PidCategory.CLASSIC, 1, false) { it[0] * 100.0 / 255.0 },
+        num(0x05, "COOLANT_TEMP", "Température eau", "°C", PidCategory.CLASSIC, 1, true) { it[0] - 40.0 },
+        num(0x06, "SHORT_FUEL_TRIM_1", "Correction court terme B1", "%", PidCategory.ELECTRONIC, 1, false) { it[0] * 100.0 / 128.0 - 100.0 },
+        num(0x07, "LONG_FUEL_TRIM_1", "Correction long terme B1", "%", PidCategory.ELECTRONIC, 1, true) { it[0] * 100.0 / 128.0 - 100.0 },
+        num(0x08, "SHORT_FUEL_TRIM_2", "Correction court terme B2", "%", PidCategory.ELECTRONIC, 1, false) { it[0] * 100.0 / 128.0 - 100.0 },
+        num(0x09, "LONG_FUEL_TRIM_2", "Correction long terme B2", "%", PidCategory.ELECTRONIC, 1, true) { it[0] * 100.0 / 128.0 - 100.0 },
+        num(0x0A, "FUEL_PRESSURE", "Pression carburant", "kPa", PidCategory.MECHANICAL, 1, false) { it[0] * 3.0 },
+        num(0x0B, "INTAKE_PRESSURE", "Pression admission / MAP", "kPa", PidCategory.MECHANICAL, 1, false) { it[0].toDouble() },
+        num(0x0C, "RPM", "Régime moteur", "tr/min", PidCategory.CLASSIC, 2, false) { word(it) / 4.0 },
+        num(0x0D, "SPEED", "Vitesse véhicule", "km/h", PidCategory.CLASSIC, 1, false) { it[0].toDouble() },
+        num(0x0E, "TIMING_ADVANCE", "Avance allumage", "°", PidCategory.MECHANICAL, 1, false) { it[0] / 2.0 - 64.0 },
+        num(0x0F, "INTAKE_TEMP", "Température air admission", "°C", PidCategory.MECHANICAL, 1, true) { it[0] - 40.0 },
+        num(0x10, "MAF", "Débit d'air MAF", "g/s", PidCategory.MECHANICAL, 2, false) { word(it) / 100.0 },
+        num(0x11, "THROTTLE_POS", "Ouverture papillon", "%", PidCategory.CLASSIC, 1, false) { it[0] * 100.0 / 255.0 },
+        num(0x14, "O2_B1S1", "Sonde lambda B1S1", "V", PidCategory.ELECTRONIC, 1, false) { it[0] / 200.0 },
+        num(0x15, "O2_B1S2", "Sonde lambda B1S2", "V", PidCategory.ELECTRONIC, 1, false) { it[0] / 200.0 },
+        num(0x16, "O2_B1S3", "Sonde lambda B1S3", "V", PidCategory.ELECTRONIC, 1, true) { it[0] / 200.0 },
+        num(0x17, "O2_B1S4", "Sonde lambda B1S4", "V", PidCategory.ELECTRONIC, 1, true) { it[0] / 200.0 },
+        num(0x18, "O2_B2S1", "Sonde lambda B2S1", "V", PidCategory.ELECTRONIC, 1, false) { it[0] / 200.0 },
+        num(0x19, "O2_B2S2", "Sonde lambda B2S2", "V", PidCategory.ELECTRONIC, 1, false) { it[0] / 200.0 },
+        PidDef(0x1C, "OBD_STANDARD", "Norme OBD", "", PidCategory.ELECTRONIC, 1, true, null, { obdStandard(it[0]) }),
+        num(0x1F, "RUN_TIME", "Temps moteur tournant", "s", PidCategory.MECHANICAL, 2, true) { word(it).toDouble() },
+        num(0x21, "DISTANCE_W_MIL", "Distance avec voyant MIL", "km", PidCategory.ELECTRONIC, 2, true) { word(it).toDouble() },
+        num(0x23, "FUEL_RAIL_PRESSURE", "Pression rampe carburant", "kPa", PidCategory.MECHANICAL, 2, false) { word(it) * 10.0 },
+        num(0x2F, "FUEL_LEVEL", "Niveau carburant", "%", PidCategory.CLASSIC, 1, true) { it[0] * 100.0 / 255.0 },
+        num(0x30, "WARMUPS_SINCE_DTC_CLEAR", "Chauffes depuis effacement", "", PidCategory.ELECTRONIC, 1, true) { it[0].toDouble() },
+        num(0x31, "DISTANCE_SINCE_DTC_CLEAR", "Distance depuis effacement", "km", PidCategory.ELECTRONIC, 2, true) { word(it).toDouble() },
+        num(0x33, "BAROMETRIC_PRESSURE", "Pression atmosphérique", "kPa", PidCategory.MECHANICAL, 1, true) { it[0].toDouble() },
+        num(0x3C, "CATALYST_TEMP_B1S1", "Température cata B1S1", "°C", PidCategory.MECHANICAL, 2, true) { word(it) / 10.0 - 40.0 },
+        num(0x42, "CONTROL_MODULE_VOLTAGE", "Tension calculateur ECU", "V", PidCategory.ELECTRONIC, 2, true) { word(it) / 1000.0 },
+        num(0x43, "ABSOLUTE_LOAD", "Charge absolue", "%", PidCategory.CLASSIC, 2, false) { word(it) * 100.0 / 255.0 },
+        num(0x44, "COMMANDED_EQUIV_RATIO", "Richesse commandée", "", PidCategory.ELECTRONIC, 2, false) { word(it) / 32768.0 },
+        num(0x45, "RELATIVE_THROTTLE_POS", "Papillon relatif", "%", PidCategory.CLASSIC, 1, false) { it[0] * 100.0 / 255.0 },
+        num(0x46, "AMBIANT_AIR_TEMP", "Température air ambiant", "°C", PidCategory.MECHANICAL, 1, true) { it[0] - 40.0 },
+        num(0x47, "THROTTLE_POS_B", "Position papillon B", "%", PidCategory.MECHANICAL, 1, false) { it[0] * 100.0 / 255.0 },
+        num(0x49, "ACCEL_PEDAL_D", "Pédale accélérateur D", "%", PidCategory.CLASSIC, 1, false) { it[0] * 100.0 / 255.0 },
+        num(0x4A, "ACCEL_PEDAL_E", "Pédale accélérateur E", "%", PidCategory.MECHANICAL, 1, false) { it[0] * 100.0 / 255.0 },
+        num(0x52, "ETHANOL_FUEL_PERCENT", "Taux éthanol", "%", PidCategory.ELECTRONIC, 1, true) { it[0] * 100.0 / 255.0 },
+        num(0x5C, "OIL_TEMP", "Température huile", "°C", PidCategory.MECHANICAL, 1, true) { it[0] - 40.0 },
+        num(0x5E, "ENGINE_FUEL_RATE", "Débit carburant", "L/h", PidCategory.MECHANICAL, 2, false) { word(it) / 20.0 }
     )
+
+    val byName: Map<String, PidDef> = all.associateBy { it.name }
 }
 
-/**
- * Une session = une connexion à l'adaptateur ELM327 (Bluetooth classique SPP).
- * Tout se passe dans ce thread : connexion, initialisation, détection des paramètres,
- * lecture en boucle et enregistrement CSV. L'interface ne fait que lire les champs @Volatile.
- */
 class ObdSession(
     private val context: Context,
     private val device: BluetoothDevice?,
-    private val demo: Boolean = false
+    private val demo: Boolean = false,
+    private val selectedRecordPids: Set<String>? = null,
+    private val activeCategoryProvider: (() -> PidCategory)? = null,
+    private val customPidsProvider: (() -> Set<String>)? = null
 ) : Thread("obd-session") {
 
     companion object {
         val SPP: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-        const val SLOW_EVERY = 10 // les valeurs "lentes" (températures...) ne sont relues que tous les N tours
-        // valeurs simulées en mode démo : les mêmes que ta vraie voiture expose
+        const val SLOW_EVERY = 8
+        const val MAX_HISTORY_MS = 600_000L // 10 minutes max en mémoire
+
         val DEMO_NAMES = setOf(
             "FUEL_STATUS", "ENGINE_LOAD", "COOLANT_TEMP", "SHORT_FUEL_TRIM_1", "LONG_FUEL_TRIM_1",
-            "RPM", "SPEED", "TIMING_ADVANCE", "INTAKE_TEMP", "MAF", "THROTTLE_POS",
-            "O2_B1S1", "O2_B1S2", "DISTANCE_W_MIL"
+            "FUEL_PRESSURE", "INTAKE_PRESSURE", "RPM", "SPEED", "TIMING_ADVANCE", "INTAKE_TEMP",
+            "MAF", "THROTTLE_POS", "O2_B1S1", "O2_B1S2", "RUN_TIME", "DISTANCE_W_MIL",
+            "FUEL_LEVEL", "BAROMETRIC_PRESSURE", "CONTROL_MODULE_VOLTAGE", "ABSOLUTE_LOAD",
+            "AMBIANT_AIR_TEMP", "OIL_TEMP", "ENGINE_FUEL_RATE"
         )
     }
 
     @Volatile var status = "Connexion..."
     @Volatile var connected = false
+    @Volatile var reconnecting = false
+    @Volatile var lastErrorHint = ""
     @Volatile var protocolName = "-"
     @Volatile var snapshot: List<Row> = emptyList()
+    @Volatile var scannableNames: List<String> = emptyList()
+    @Volatile var recordableNames: List<String> = emptyList()
     @Volatile var recording = false
     @Volatile var recLines = 0
     @Volatile var recFileName = ""
     @Volatile var message = ""
     @Volatile private var stopFlag = false
-    @Volatile private var recRequest = 0 // 1 = démarrer, 2 = arrêter
+    @Volatile private var recRequest = 0
+
+    private val historyMap = ConcurrentHashMap<String, ArrayList<TimeSample>>()
+    private val latestNumericMap = ConcurrentHashMap<String, Double>()
+    private val latestTextMap = ConcurrentHashMap<String, String>()
+    private val failedCounts = HashMap<String, Int>()
+    private val verifiedRecordable = LinkedHashSet<String>()
 
     private var socket: BluetoothSocket? = null
     private val recorder = CsvRecorder(context)
@@ -118,36 +168,56 @@ class ObdSession(
     fun startRecording() { recRequest = 1 }
     fun stopRecording() { recRequest = 2 }
 
+    fun getHistory(name: String, windowMs: Long): List<TimeSample> {
+        val list = historyMap[name] ?: return emptyList()
+        val now = System.currentTimeMillis()
+        synchronized(list) {
+            return list.filter { now - it.timeMs <= windowMs }
+        }
+    }
+
+    fun getLatestNumeric(name: String): Double? = latestNumericMap[name]
+    fun getLatestText(name: String): String? = latestTextMap[name]
+
     fun shutdown() {
         stopFlag = true
-        try { socket?.close() } catch (e: IOException) { }
+        try { socket?.close() } catch (_: IOException) { }
     }
 
     override fun run() {
         try {
             val supported: Set<Int>
             if (demo) {
-                protocolName = "démo"
+                protocolName = "Mode Démo"
+                lastErrorHint = ""
                 supported = Pids.all.filter { it.name in DEMO_NAMES }.map { it.pid }.toSet()
+                scannableNames = Pids.all.filter { it.pid in supported }.map { it.name }
+                recordableNames = scannableNames
             } else {
                 openSocket()
                 initElm()
                 supported = detectPids()
+                scannableNames = Pids.all.filter { it.pid in supported }.map { it.name }
+                recordableNames = scannableNames
+                lastErrorHint = ""
             }
             connected = true
-            status = if (demo) "Mode démo (valeurs simulées)" else "Connecté à la voiture"
+            status = if (demo) "Mode démo actif" else "Connecté à la voiture"
             pollLoop(supported)
         } catch (e: Exception) {
-            if (!stopFlag) status = "Erreur : ${e.message ?: e.javaClass.simpleName}"
+            if (!stopFlag) {
+                lastErrorHint = "Erreur : vérifiez que le contact est mis ou que le moteur est démarré, puis réessayez."
+                status = "Erreur : ${e.message ?: e.javaClass.simpleName}"
+            }
         } finally {
             connected = false
+            reconnecting = false
             closeRecording()
-            try { socket?.close() } catch (e: IOException) { }
+            try { socket?.close() } catch (_: IOException) { }
             if (stopFlag) status = "Déconnecté"
         }
     }
 
-    // ---------- Bluetooth ----------
     @SuppressLint("MissingPermission")
     private fun openSocket() {
         val dev = device ?: throw IOException("Aucun adaptateur choisi")
@@ -156,27 +226,24 @@ class ObdSession(
         try {
             s = dev.createRfcommSocketToServiceRecord(SPP)
             s.connect()
-        } catch (first: IOException) {
-            try { s?.close() } catch (e: IOException) { }
+        } catch (_: IOException) {
+            try { s?.close() } catch (_: IOException) { }
             try {
-                // méthode de secours qui aide avec certains adaptateurs ELM327
                 val m = dev.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
                 s = m.invoke(dev, 1) as BluetoothSocket
                 s.connect()
-            } catch (second: Exception) {
-                throw IOException("Connexion Bluetooth impossible (adaptateur branché et à portée ?)")
+            } catch (_: Exception) {
+                throw IOException("Connexion Bluetooth impossible")
             }
         }
         socket = s
     }
 
-    // ---------- ELM327 ----------
-    /** Envoie une commande et attend l'invite '>' de l'ELM327. Renvoie null si rien n'arrive à temps. */
     private fun send(cmd: String, timeoutMs: Long): String? {
         val s = socket ?: throw IOException("Pas de connexion")
         val input = s.inputStream
         val output = s.outputStream
-        while (input.available() > 0) input.read() // vide les restes d'une réponse précédente
+        while (input.available() > 0) input.read()
         output.write((cmd + "\r").toByteArray())
         output.flush()
         val sb = StringBuilder()
@@ -190,13 +257,12 @@ class ObdSession(
                 if (c == '>') return sb.toString()
                 sb.append(c)
             } else {
-                Thread.sleep(8)
+                Thread.sleep(4)
             }
         }
         return null
     }
 
-    /** Garde uniquement les lignes hexadécimales (enlève SEARCHING..., NO DATA, etc.). */
     private fun cleanLines(resp: String): List<String> =
         resp.split('\r', '\n')
             .map { it.trim().replace(" ", "") }
@@ -204,27 +270,30 @@ class ObdSession(
 
     private fun initElm() {
         status = "Initialisation de l'adaptateur..."
-        send("ATZ", 5000)
-        Thread.sleep(200)
-        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATSP0")) send(c, 3000)
-        status = "Recherche du calculateur (contact mis ?)..."
-        val r = send("0100", 25000)
+        send("ATZ", 4500)
+        Thread.sleep(150)
+        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATSP0", "ATST25")) {
+            send(c, 2000)
+        }
+        status = "Recherche du calculateur..."
+        val r = send("0100", 12000)
         val ok = r != null && cleanLines(r).any { it.startsWith("4100") }
-        if (!ok) throw IOException("Le calculateur ne répond pas (contact mis ? bon adaptateur ?)")
-        val p = send("ATDP", 3000)
+        if (!ok) {
+            throw IOException("Le calculateur ne répond pas")
+        }
+        val p = send("ATDP", 2000)
         protocolName = p?.split('\r', '\n')
             ?.map { it.trim() }
             ?.firstOrNull { it.isNotEmpty() }
             ?.removePrefix("AUTO, ") ?: "-"
     }
 
-    /** Lit les masques 0100, 0120, 0140... pour savoir ce que la voiture supporte vraiment. */
     private fun detectPids(): Set<Int> {
-        status = "Détection des paramètres supportés..."
+        status = "Détection des paramètres scannables..."
         val supported = HashSet<Int>()
         var base = 0x00
         while (base <= 0xC0) {
-            val d = queryBytes(base, 4) ?: break
+            val d = queryBytes(base, 4, timeoutMs = 3500) ?: break
             val mask = (d[0].toLong() shl 24) or (d[1].toLong() shl 16) or
                 (d[2].toLong() shl 8) or d[3].toLong()
             for (i in 1..32) {
@@ -236,9 +305,8 @@ class ObdSession(
         return supported
     }
 
-    /** Mode 01 : renvoie les octets de données du paramètre, ou null s'il n'y a pas de réponse. */
-    private fun queryBytes(pid: Int, minBytes: Int): IntArray? {
-        val resp = send(String.format("01%02X", pid), 8000) ?: return null
+    private fun queryBytes(pid: Int, minBytes: Int, timeoutMs: Long = 2200): IntArray? {
+        val resp = send(String.format("01%02X", pid), timeoutMs) ?: return null
         val prefix = String.format("41%02X", pid)
         for (line in cleanLines(resp)) {
             if (!line.startsWith(prefix)) continue
@@ -256,71 +324,183 @@ class ObdSession(
         return null
     }
 
-    // ---------- Lecture en boucle + enregistrement ----------
     private fun fmt(v: Double): String {
-        var s = String.format(Locale.US, "%.3f", v).trimEnd('0').trimEnd('.')
+        var s = String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
         if (s == "-0" || s.isEmpty()) s = "0"
         return s
+    }
+
+    private fun recordSample(name: String, numericVal: Double?, textVal: String?) {
+        val now = System.currentTimeMillis()
+        if (numericVal != null && numericVal.isFinite()) {
+            latestNumericMap[name] = numericVal
+            val q = historyMap.computeIfAbsent(name) { ArrayList(256) }
+            synchronized(q) {
+                q.add(TimeSample(now, numericVal))
+                while (q.isNotEmpty() && now - q.first().timeMs > MAX_HISTORY_MS) {
+                    q.removeAt(0)
+                }
+            }
+        }
+        if (textVal != null) {
+            latestTextMap[name] = textVal
+        }
+    }
+
+    private fun prioritizedDefs(supportedDefs: List<PidDef>, cycle: Int): List<PidDef> {
+        val activeCat = activeCategoryProvider?.invoke()
+        val customSet = customPidsProvider?.invoke().orEmpty()
+        val recSet = selectedRecordPids
+
+        val highPriorityNames = LinkedHashSet<String>()
+        if (activeCat != null) {
+            supportedDefs.filter { it.category == activeCat }.forEach { highPriorityNames.add(it.name) }
+        }
+        highPriorityNames.addAll(customSet)
+        if (recSet != null) {
+            highPriorityNames.addAll(recSet)
+        } else {
+            supportedDefs.forEach { highPriorityNames.add(it.name) }
+        }
+
+        val fastHigh = supportedDefs.filter { it.name in highPriorityNames && !it.slow }
+        val others = supportedDefs.filter { it.name !in highPriorityNames && !it.slow }
+        val slowDefs = if (cycle % SLOW_EVERY == 0) supportedDefs.filter { it.slow } else emptyList()
+
+        return (fastHigh + slowDefs + others).filter { def ->
+            val fails = failedCounts[def.name] ?: 0
+            fails < 6 || cycle % 12 == 0
+        }
     }
 
     private fun pollLoop(supported: Set<Int>) {
         val defs = Pids.all.filter { supported.contains(it.pid) }
         if (defs.isEmpty()) throw IOException("Aucun paramètre lisible détecté")
-        val columns = defs.map { it.name } + "ELM_VOLTAGE"
+
+        val activeRecordColumns = if (selectedRecordPids.isNullOrEmpty()) {
+            defs.map { it.name } + "ELM_VOLTAGE"
+        } else {
+            val filtered = defs.map { it.name }.filter { it in selectedRecordPids }
+            (if (filtered.isEmpty()) defs.map { it.name } else filtered) +
+                if ("ELM_VOLTAGE" in selectedRecordPids || selectedRecordPids.isEmpty()) listOf("ELM_VOLTAGE") else emptyList()
+        }
+
         val csv = HashMap<String, String>()
         val shown = LinkedHashMap<String, Row>()
         var cycle = 0
-        var misses = 0
+        var consecutiveMisses = 0
+
         while (!stopFlag) {
-            for (d in defs) {
+            val ordered = prioritizedDefs(defs, cycle)
+            for (d in ordered) {
                 if (stopFlag) break
-                handleRecRequest(columns)
-                if (d.slow && cycle % SLOW_EVERY != 0) continue
+                handleRecRequest(activeRecordColumns)
+
                 val value = readValue(d)
                 if (value == null) {
-                    misses++
-                    if (misses >= 20) throw IOException("Connexion perdue : plus de réponse de la voiture")
+                    failedCounts[d.name] = (failedCounts[d.name] ?: 0) + 1
+                    consecutiveMisses++
+                    if (!demo && consecutiveMisses >= 15) {
+                        val recovered = tryReconnectWhileRecording()
+                        if (!recovered) return
+                        consecutiveMisses = 0
+                        break
+                    }
                     continue
                 }
-                misses = 0
+
+                consecutiveMisses = 0
+                failedCounts[d.name] = 0
+                if (d.name !in verifiedRecordable) {
+                    verifiedRecordable.add(d.name)
+                    recordableNames = verifiedRecordable.toList()
+                }
+
+                val numVal = d.numeric?.let { value.toDoubleOrNull() }
+                recordSample(d.name, numVal, if (d.numeric == null) value else null)
+
                 csv[d.name] = if (d.numeric != null) value.replace('.', ',') else value
                 shown[d.name] = Row(d.name, value, d.unit)
                 snapshot = shown.values.toList()
+
+                if (recorder.isOpen) {
+                    writeCurrentCsvRow(activeRecordColumns, csv)
+                }
             }
+
             if (!stopFlag && cycle % SLOW_EVERY == 0) {
                 val v: String? = if (demo) "13.8" else {
-                    val r = send("ATRV", 3000)
+                    val r = send("ATRV", 1500)
                     r?.let {
                         Regex("([0-9]+(?:\\.[0-9]+)?)V").find(it.replace(" ", ""))?.groupValues?.get(1)
                     }
                 }
                 if (v != null) {
+                    v.toDoubleOrNull()?.let { recordSample("ELM_VOLTAGE", it, null) }
                     csv["ELM_VOLTAGE"] = v.replace('.', ',')
                     shown["ELM_VOLTAGE"] = Row("ELM_VOLTAGE", v, "V")
                     snapshot = shown.values.toList()
-                }
-            }
-            if (recorder.isOpen) {
-                try {
-                    val heure = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
-                    recorder.writeRow(listOf(heure) + columns.map { csv[it] ?: "" })
-                    recLines = recorder.lines
-                } catch (e: IOException) {
-                    message = "Erreur d'écriture : ${e.message}"
-                    closeRecording()
+                    if ("ELM_VOLTAGE" !in verifiedRecordable) {
+                        verifiedRecordable.add("ELM_VOLTAGE")
+                        recordableNames = verifiedRecordable.toList()
+                    }
                 }
             }
             cycle++
         }
     }
 
-    /** Valeur formatée d'un paramètre, ou null s'il n'y a pas de réponse. */
+    private fun writeCurrentCsvRow(columns: List<String>, csv: Map<String, String>) {
+        try {
+            val heure = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+            recorder.writeRow(listOf(heure) + columns.map { csv[it] ?: "" })
+            recLines = recorder.lines
+        } catch (e: IOException) {
+            message = "Erreur écriture CSV : ${e.message}"
+            closeRecording()
+        }
+    }
+
+    private fun tryReconnectWhileRecording(): Boolean {
+        val wasRecording = recorder.isOpen
+        reconnecting = true
+        connected = false
+        status = "Connexion coupée — reconnexion en cours..."
+        try { socket?.close() } catch (_: IOException) { }
+
+        for (attempt in 1..4) {
+            if (stopFlag) break
+            status = "Reconnexion ($attempt/4)..."
+            try {
+                Thread.sleep(1000L * attempt)
+                openSocket()
+                initElm()
+                connected = true
+                reconnecting = false
+                status = "Reconnecté à la voiture"
+                return true
+            } catch (_: Exception) {
+                try { socket?.close() } catch (_: IOException) { }
+            }
+        }
+
+        reconnecting = false
+        if (wasRecording) {
+            closeRecording()
+            message = "Connexion perdue : enregistrement sauvegardé (${recFileName})"
+        }
+        status = "Déconnecté"
+        lastErrorHint = "Connexion coupée : vérifiez le contact / moteur ou réessayez."
+        return false
+    }
+
     private fun readValue(d: PidDef): String? {
         if (demo) {
-            sleep(60) // imite la lenteur de la vraie voiture
+            sleep(25)
             return demoValue(d)
         }
-        val data = queryBytes(d.pid, d.minBytes) ?: return null
+        val timeout = if ((failedCounts[d.name] ?: 0) > 2) 900L else 1800L
+        val data = queryBytes(d.pid, d.minBytes, timeout) ?: return null
         return d.numeric?.let { fmt(it(data)) } ?: d.text?.invoke(data) ?: ""
     }
 
@@ -328,21 +508,31 @@ class ObdSession(
 
     private fun demoValue(d: PidDef): String {
         val t = (System.currentTimeMillis() - demoStart) / 1000.0
-        val s = (sin(t / 3) + 1) / 2
+        val s = (sin(t / 3.0) + 1.0) / 2.0
         val v: Double = when (d.name) {
-            "RPM" -> 900 + 5200 * Math.pow(s, 1.5)
-            "SPEED" -> 10 + 170 * s
-            "COOLANT_TEMP" -> min(92.0, 40 + t * 2)
-            "THROTTLE_POS" -> 8 + 70 * s
-            "ENGINE_LOAD" -> 20 + 65 * s
-            "SHORT_FUEL_TRIM_1" -> 4 * sin(t)
-            "LONG_FUEL_TRIM_1" -> -2 + sin(t / 5)
-            "TIMING_ADVANCE" -> 10 + 25 * s
-            "MAF" -> 3 + 40 * s
-            "INTAKE_TEMP" -> 28.0
-            "O2_B1S1" -> 0.45 + 0.4 * sin(t * 2)
-            "O2_B1S2" -> 0.6 + 0.2 * sin(t / 2)
+            "RPM" -> 900.0 + 5200.0 * s.pow(1.5)
+            "SPEED" -> 10.0 + 170.0 * s
+            "COOLANT_TEMP" -> min(95.0, 45.0 + t * 1.5)
+            "THROTTLE_POS" -> 8.0 + 75.0 * s
+            "ENGINE_LOAD" -> 20.0 + 68.0 * s
+            "SHORT_FUEL_TRIM_1" -> 4.5 * sin(t * 1.7)
+            "LONG_FUEL_TRIM_1" -> -1.5 + sin(t / 4.0)
+            "FUEL_PRESSURE" -> 320.0 + 40.0 * s
+            "INTAKE_PRESSURE" -> 35.0 + 68.0 * s
+            "TIMING_ADVANCE" -> 12.0 + 22.0 * s
+            "INTAKE_TEMP" -> 27.0 + 4.0 * sin(t / 6.0)
+            "MAF" -> 4.0 + 42.0 * s
+            "O2_B1S1" -> 0.48 + 0.42 * sin(t * 2.5)
+            "O2_B1S2" -> 0.62 + 0.15 * sin(t / 2.0)
+            "RUN_TIME" -> t
             "DISTANCE_W_MIL" -> 193.0
+            "FUEL_LEVEL" -> 64.0
+            "BAROMETRIC_PRESSURE" -> 101.0
+            "CONTROL_MODULE_VOLTAGE" -> 14.1 + 0.2 * sin(t)
+            "ABSOLUTE_LOAD" -> 25.0 + 60.0 * s
+            "AMBIANT_AIR_TEMP" -> 21.0
+            "OIL_TEMP" -> min(104.0, 50.0 + t * 1.2)
+            "ENGINE_FUEL_RATE" -> 1.2 + 16.0 * s
             "FUEL_STATUS" -> return if (t < 6) "Boucle ouverte : moteur froid" else "Boucle fermee (sonde O2)"
             else -> 0.0
         }
@@ -375,7 +565,7 @@ class ObdSession(
             val n = recorder.lines
             val name = recorder.fileName
             recorder.close()
-            message = "Enregistrement terminé : Téléchargements/CoupeOBD/$name ($n lignes)"
+            message = "Enregistrement sauvegardé : Téléchargements/CoupeOBD/$name ($n lignes)"
         }
         recording = false
     }
