@@ -9,6 +9,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.min
+import kotlin.math.sin
 
 data class Row(val name: String, val value: String, val unit: String)
 
@@ -82,11 +84,21 @@ object Pids {
  * Tout se passe dans ce thread : connexion, initialisation, détection des paramètres,
  * lecture en boucle et enregistrement CSV. L'interface ne fait que lire les champs @Volatile.
  */
-class ObdSession(private val context: Context, private val device: BluetoothDevice) : Thread("obd-session") {
+class ObdSession(
+    private val context: Context,
+    private val device: BluetoothDevice?,
+    private val demo: Boolean = false
+) : Thread("obd-session") {
 
     companion object {
         val SPP: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
         const val SLOW_EVERY = 10 // les valeurs "lentes" (températures...) ne sont relues que tous les N tours
+        // valeurs simulées en mode démo : les mêmes que ta vraie voiture expose
+        val DEMO_NAMES = setOf(
+            "FUEL_STATUS", "ENGINE_LOAD", "COOLANT_TEMP", "SHORT_FUEL_TRIM_1", "LONG_FUEL_TRIM_1",
+            "RPM", "SPEED", "TIMING_ADVANCE", "INTAKE_TEMP", "MAF", "THROTTLE_POS",
+            "O2_B1S1", "O2_B1S2", "DISTANCE_W_MIL"
+        )
     }
 
     @Volatile var status = "Connexion..."
@@ -113,11 +125,17 @@ class ObdSession(private val context: Context, private val device: BluetoothDevi
 
     override fun run() {
         try {
-            openSocket()
-            initElm()
-            val supported = detectPids()
+            val supported: Set<Int>
+            if (demo) {
+                protocolName = "démo"
+                supported = Pids.all.filter { it.name in DEMO_NAMES }.map { it.pid }.toSet()
+            } else {
+                openSocket()
+                initElm()
+                supported = detectPids()
+            }
             connected = true
-            status = "Connecté à la voiture"
+            status = if (demo) "Mode démo (valeurs simulées)" else "Connecté à la voiture"
             pollLoop(supported)
         } catch (e: Exception) {
             if (!stopFlag) status = "Erreur : ${e.message ?: e.javaClass.simpleName}"
@@ -132,17 +150,18 @@ class ObdSession(private val context: Context, private val device: BluetoothDevi
     // ---------- Bluetooth ----------
     @SuppressLint("MissingPermission")
     private fun openSocket() {
-        status = "Connexion à ${device.name ?: device.address}..."
+        val dev = device ?: throw IOException("Aucun adaptateur choisi")
+        status = "Connexion à ${dev.name ?: dev.address}..."
         var s: BluetoothSocket? = null
         try {
-            s = device.createRfcommSocketToServiceRecord(SPP)
+            s = dev.createRfcommSocketToServiceRecord(SPP)
             s.connect()
         } catch (first: IOException) {
             try { s?.close() } catch (e: IOException) { }
             try {
                 // méthode de secours qui aide avec certains adaptateurs ELM327
-                val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-                s = m.invoke(device, 1) as BluetoothSocket
+                val m = dev.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                s = m.invoke(dev, 1) as BluetoothSocket
                 s.connect()
             } catch (second: Exception) {
                 throw IOException("Connexion Bluetooth impossible (adaptateur branché et à portée ?)")
@@ -257,22 +276,23 @@ class ObdSession(private val context: Context, private val device: BluetoothDevi
                 if (stopFlag) break
                 handleRecRequest(columns)
                 if (d.slow && cycle % SLOW_EVERY != 0) continue
-                val data = queryBytes(d.pid, d.minBytes)
-                if (data == null) {
+                val value = readValue(d)
+                if (value == null) {
                     misses++
                     if (misses >= 20) throw IOException("Connexion perdue : plus de réponse de la voiture")
                     continue
                 }
                 misses = 0
-                val value = d.numeric?.let { fmt(it(data)) } ?: d.text?.invoke(data) ?: ""
                 csv[d.name] = if (d.numeric != null) value.replace('.', ',') else value
                 shown[d.name] = Row(d.name, value, d.unit)
                 snapshot = shown.values.toList()
             }
             if (!stopFlag && cycle % SLOW_EVERY == 0) {
-                val r = send("ATRV", 3000)
-                val v = r?.let {
-                    Regex("([0-9]+(?:\\.[0-9]+)?)V").find(it.replace(" ", ""))?.groupValues?.get(1)
+                val v: String? = if (demo) "13.8" else {
+                    val r = send("ATRV", 3000)
+                    r?.let {
+                        Regex("([0-9]+(?:\\.[0-9]+)?)V").find(it.replace(" ", ""))?.groupValues?.get(1)
+                    }
                 }
                 if (v != null) {
                     csv["ELM_VOLTAGE"] = v.replace('.', ',')
@@ -292,6 +312,41 @@ class ObdSession(private val context: Context, private val device: BluetoothDevi
             }
             cycle++
         }
+    }
+
+    /** Valeur formatée d'un paramètre, ou null s'il n'y a pas de réponse. */
+    private fun readValue(d: PidDef): String? {
+        if (demo) {
+            sleep(60) // imite la lenteur de la vraie voiture
+            return demoValue(d)
+        }
+        val data = queryBytes(d.pid, d.minBytes) ?: return null
+        return d.numeric?.let { fmt(it(data)) } ?: d.text?.invoke(data) ?: ""
+    }
+
+    private val demoStart = System.currentTimeMillis()
+
+    private fun demoValue(d: PidDef): String {
+        val t = (System.currentTimeMillis() - demoStart) / 1000.0
+        val s = (sin(t / 3) + 1) / 2
+        val v: Double = when (d.name) {
+            "RPM" -> 900 + 5200 * Math.pow(s, 1.5)
+            "SPEED" -> 10 + 170 * s
+            "COOLANT_TEMP" -> min(92.0, 40 + t * 2)
+            "THROTTLE_POS" -> 8 + 70 * s
+            "ENGINE_LOAD" -> 20 + 65 * s
+            "SHORT_FUEL_TRIM_1" -> 4 * sin(t)
+            "LONG_FUEL_TRIM_1" -> -2 + sin(t / 5)
+            "TIMING_ADVANCE" -> 10 + 25 * s
+            "MAF" -> 3 + 40 * s
+            "INTAKE_TEMP" -> 28.0
+            "O2_B1S1" -> 0.45 + 0.4 * sin(t * 2)
+            "O2_B1S2" -> 0.6 + 0.2 * sin(t / 2)
+            "DISTANCE_W_MIL" -> 193.0
+            "FUEL_STATUS" -> return if (t < 6) "Boucle ouverte : moteur froid" else "Boucle fermee (sonde O2)"
+            else -> 0.0
+        }
+        return fmt(v)
     }
 
     private fun handleRecRequest(columns: List<String>) {

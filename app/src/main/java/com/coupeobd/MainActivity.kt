@@ -17,6 +17,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -25,7 +26,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.util.Locale
 
-/** Interface volontairement minimale (étape 1) : choix de l'adaptateur, valeurs en direct, enregistrement CSV. */
+/** Interface volontairement minimale : adaptateur ou mode démo, valeurs en direct, enregistrement CSV, historique. */
 class MainActivity : AppCompatActivity() {
 
     private var session: ObdSession? = null
@@ -52,6 +53,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun rowParams() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,19 +83,29 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(statusView)
 
-        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val deviceBtn = Button(this).apply {
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row1.addView(Button(this).apply {
             text = "Choisir l'adaptateur"
             setOnClickListener { ensurePermissionThenAsk() }
-        }
+        }, rowParams())
+        row1.addView(Button(this).apply {
+            text = "Mode démo"
+            setOnClickListener { startDemo() }
+        }, rowParams())
+        root.addView(row1)
+
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         recBtn = Button(this).apply {
             text = "●  DÉMARRER L'ENREGISTREMENT"
             isEnabled = false
             setOnClickListener { toggleRecording() }
         }
-        buttons.addView(deviceBtn)
-        buttons.addView(recBtn)
-        root.addView(buttons)
+        row2.addView(recBtn, rowParams())
+        row2.addView(Button(this).apply {
+            text = "Mes enregistrements"
+            setOnClickListener { showRecordings() }
+        }, rowParams())
+        root.addView(row2)
 
         valuesView = TextView(this).apply {
             typeface = Typeface.MONOSPACE
@@ -150,13 +163,22 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun connectTo(device: BluetoothDevice) {
+    private fun resetScreen() {
         session?.shutdown()
-        prefs.edit().putString("last_mac", device.address).apply()
         pendingRec = null
         valuesView.text = ""
         fileView.text = ""
+    }
+
+    private fun connectTo(device: BluetoothDevice) {
+        resetScreen()
+        prefs.edit().putString("last_mac", device.address).apply()
         session = ObdSession(applicationContext, device).also { it.start() }
+    }
+
+    private fun startDemo() {
+        resetScreen()
+        session = ObdSession(applicationContext, null, demo = true).also { it.start() }
     }
 
     // ---------- enregistrement ----------
@@ -170,6 +192,47 @@ class MainActivity : AppCompatActivity() {
             s.startRecording()
         }
         pendingSince = System.currentTimeMillis()
+    }
+
+    // ---------- anciens enregistrements ----------
+    private fun showRecordings() {
+        val list = Recordings.list(this)
+        if (list.isEmpty()) {
+            Toast.makeText(this, "Aucun enregistrement pour l'instant.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Mes enregistrements (${list.size})")
+            .setItems(list.map { it.label }.toTypedArray()) { _, i -> recordingActions(list[i]) }
+            .setNegativeButton("Fermer", null)
+            .show()
+    }
+
+    private fun recordingActions(r: Recording) {
+        AlertDialog.Builder(this)
+            .setTitle(r.name)
+            .setItems(arrayOf("Ouvrir avec…", "Partager…", "Supprimer")) { _, which ->
+                when (which) {
+                    0 -> Recordings.open(this, r)
+                    1 -> Recordings.share(this, r)
+                    2 -> confirmDelete(r)
+                }
+            }
+            .setNegativeButton("Retour") { _, _ -> showRecordings() }
+            .show()
+    }
+
+    private fun confirmDelete(r: Recording) {
+        AlertDialog.Builder(this)
+            .setTitle("Supprimer ce fichier ?")
+            .setMessage(r.name)
+            .setPositiveButton("Supprimer") { _, _ ->
+                val ok = Recordings.delete(this, r)
+                Toast.makeText(this, if (ok) "Fichier supprimé" else "Suppression impossible", Toast.LENGTH_SHORT).show()
+                showRecordings()
+            }
+            .setNegativeButton("Annuler") { _, _ -> recordingActions(r) }
+            .show()
     }
 
     // ---------- rafraîchissement de l'écran ----------
