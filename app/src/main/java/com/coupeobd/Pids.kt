@@ -62,7 +62,7 @@ object Pids {
         n(0x2F, "FUEL_LEVEL", "Niveau carburant", "%", 1, 3, true) { it[0] * 100.0 / 255 },
         n(0x30, "WARMUPS_SINCE_DTC_CLEAR", "Cycles de chauffe depuis effacement", "", 1, 3, true) { it[0].toDouble() },
         n(0x31, "DISTANCE_SINCE_DTC_CLEAR", "Km depuis effacement codes", "km", 2, 3, true) { w(it).toDouble() },
-        n(0x32, "EVAP_VAPOR_PRESSURE", "Pression vapeurs", "Pa", 2, 1) {
+        n(0x32, "EVAP_VAPOR_PRESSURE", "Pression vapeurs réservoir", "Pa", 2, 1) {
             val s = w(it); (if (s > 32767) s - 65536 else s) / 4.0
         },
         n(0x33, "BAROMETRIC_PRESSURE", "Pression atmosphérique", "kPa", 1, 1, true) { it[0].toDouble() },
@@ -75,7 +75,7 @@ object Pids {
         n(0x4D, "RUN_TIME_MIL", "Minutes voyant allumé", "min", 2, 3, true) { w(it).toDouble() },
         n(0x4E, "TIME_SINCE_DTC_CLEARED", "Minutes depuis effacement codes", "min", 2, 3, true) { w(it).toDouble() },
         n(0x52, "ETHANOL_PERCENT", "Éthanol", "%", 1, 1, true) { it[0] * 100.0 / 255 },
-        n(0x53, "EVAP_VAPOR_PRESSURE_ABS", "Pression vapeurs absolue", "kPa", 2, 1) { w(it) / 200.0 },
+        n(0x53, "EVAP_VAPOR_PRESSURE_ABS", "Pression vapeurs réservoir (abs.)", "kPa", 2, 1) { w(it) / 200.0 },
         n(0x59, "FUEL_RAIL_PRESSURE_ABS", "Rampe carburant absolue", "kPa", 2, 1) { w(it) * 10.0 },
         n(0x5A, "RELATIVE_ACCEL_POS", "Pédale relative", "%", 1, 2) { it[0] * 100.0 / 255 },
         n(0x5B, "HYBRID_BATTERY_REMAINING", "Batterie hybride", "%", 1, 2) { it[0] * 100.0 / 255 },
@@ -84,8 +84,26 @@ object Pids {
         n(0x5E, "FUEL_RATE", "Débit carburant", "L/h", 2, 1) { w(it) / 20.0 },
         n(0x61, "DRIVER_DEMAND_TORQUE", "Couple demandé", "%", 1, 1) { it[0] - 125.0 },
         n(0x62, "ACTUAL_TORQUE", "Couple réel", "%", 1, 1) { it[0] - 125.0 },
-        n(0x63, "REFERENCE_TORQUE", "Couple de référence", "Nm", 2, 1) { w(it).toDouble() }
+        n(0x63, "REFERENCE_TORQUE", "Couple de référence", "Nm", 2, 1) { w(it).toDouble() },
+        t(0x12, "SEC_AIR_STATUS", "Air secondaire", 1, 1) {
+            when (it[0]) { 1 -> "Amont"; 2 -> "Aval catalyseur"; 4 -> "Atmosphere"; 8 -> "Pompe arretee"; else -> "Code ${it[0]}" }
+        },
+        t(0x1C, "OBD_STANDARD", "Norme OBD", 1, 3) { "Code ${it[0]}" },
+        t(0x51, "FUEL_TYPE", "Type de carburant", 1, 3) {
+            when (it[0]) { 1 -> "Essence"; 2 -> "Methanol"; 3 -> "Ethanol"; 4 -> "Diesel"; 5 -> "GPL"; 6 -> "Gaz naturel"; 8 -> "Electrique"; else -> "Code ${it[0]}" }
+        },
+        n(0x54, "EVAP_VAPOR_PRESSURE_ALT", "Pression réservoir (alternative)", "Pa", 2, 1) { w(it) - 32767.0 },
+        n(0x55, "SHORT_O2_TRIM_B1", "Correction sonde aval court B1", "%", 1, 1) { it[0] * 100.0 / 128 - 100 },
+        n(0x56, "LONG_O2_TRIM_B1", "Correction sonde aval long B1", "%", 1, 1) { it[0] * 100.0 / 128 - 100 },
+        n(0x57, "SHORT_O2_TRIM_B2", "Correction sonde aval court B2", "%", 1, 1) { it[0] * 100.0 / 128 - 100 },
+        n(0x58, "LONG_O2_TRIM_B2", "Correction sonde aval long B2", "%", 1, 1) { it[0] * 100.0 / 128 - 100 }
     ) +
+        // sondes large bande : courant
+        (0x34..0x3B).map { p ->
+            n(p, "O2_S${p - 0x33}_WR_CURRENT", "Sonde large bande S${p - 0x33} (courant)", "mA", 4, 2) {
+                (it[2] * 256 + it[3]) / 256.0 - 128
+            }
+        } +
         // sondes O2 classiques : tension en volts
         (0x14..0x1B).map { p ->
             val i = p - 0x14
@@ -108,6 +126,14 @@ object Pids {
                 it[0] * 100.0 / 255
             }
         }
+
+    /** Valeurs calculées à partir des mesures (pas demandées à la voiture). */
+    val calc: List<PidDef> = listOf(
+        PidDef(-2, "CALC_TRIM_TOTAL_B1", "Correction carburant totale B1 (calculée)", "%", 0, 1, false, num = { 0.0 }),
+        PidDef(-3, "CALC_FUEL_RATE", "Débit carburant estimé (calculé)", "L/h", 0, 1, false, num = { 0.0 }),
+        PidDef(-4, "CALC_CONSUMPTION", "Consommation instantanée (calculée)", "L/100", 0, 1, false, num = { 0.0 }),
+        PidDef(-5, "CALC_ACCEL", "Accélération (calculée)", "m/s²", 0, 0, false, num = { 0.0 })
+    )
 
     val known: Map<Int, PidDef> = all.associateBy { it.pid }
 

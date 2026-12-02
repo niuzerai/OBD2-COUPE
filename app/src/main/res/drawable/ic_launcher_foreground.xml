@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- lignes de vitesse -->
+    <path android:pathData="M10,60L24,60" android:strokeColor="#FFFFFF" android:strokeAlpha="0.75" android:strokeWidth="2" android:strokeLineCap="round" />
+    <path android:pathData="M15,66L25,66" android:strokeColor="#FFFFFF" android:strokeAlpha="0.75" android:strokeWidth="2" android:strokeLineCap="round" />
+    <path android:pathData="M8,72L22,72" android:strokeColor="#FFFFFF" android:strokeAlpha="0.75" android:strokeWidth="2" android:strokeLineCap="round" />
+    <!-- coupé -->
+    <path
+        android:fillColor="#12002E"
+        android:strokeWidth="2.2"
+        android:strokeLineJoin="round"
+        android:pathData="M25,72L25,66.5Q25,63.5 29,62.5L40,61Q47,54 56,53L65,53Q73,54 79,61L82,62Q85,63 85,66L85,72Z">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="25" android:startY="0"
+                android:endX="85" android:endY="0">
+                <item android:offset="0" android:color="#01CDFE" />
+                <item android:offset="1" android:color="#FF71CE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillAlpha="0.9" android:pathData="M47,60L54,55L65,55L72,60Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="47" android:startY="0"
+                android:endX="72" android:endY="0">
+                <item android:offset="0" android:color="#01CDFE" />
+                <item android:offset="1" android:color="#FF71CE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- roues -->
+    <path android:fillColor="#12002E" android:strokeColor="#01CDFE" android:strokeWidth="2.2"
+        android:pathData="M31.8,72a6.2,6.2 0 1,0 12.4,0a6.2,6.2 0 1,0 -12.4,0z" />
+    <path android:fillColor="#12002E" android:strokeColor="#FF71CE" android:strokeWidth="2.2"
+        android:pathData="M66.8,72a6.2,6.2 0 1,0 12.4,0a6.2,6.2 0 1,0 -12.4,0z" />
+    <!-- ondes de scan -->
+    <path android:pathData="M69.8,43.1A12,12 0 0 0 50.2,43.1" android:strokeColor="#01CDFE" android:strokeWidth="2.4" android:strokeLineCap="round" />
+    <path android:pathData="M75.6,39.1A19,19 0 0 0 44.4,39.1" android:strokeColor="#01CDFE" android:strokeAlpha="0.75" android:strokeWidth="2.4" android:strokeLineCap="round" />
+    <path android:pathData="M81.3,35.1A26,26 0 0 0 38.7,35.1" android:strokeColor="#01CDFE" android:strokeAlpha="0.5" android:strokeWidth="2.4" android:strokeLineCap="round" />
+</vector>

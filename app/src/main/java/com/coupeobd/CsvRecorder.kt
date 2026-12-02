@@ -11,7 +11,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Écrit un CSV dans Téléchargements/CoupeOBD (visible dans "Mes fichiers", aucune permission requise).
+ * Écrit un CSV dans Téléchargements/VroumVroumScan (visible dans "Mes fichiers", aucune permission requise).
  * Format : séparateur ";" + virgule décimale + UTF-8 avec BOM -> s'ouvre en colonnes dans Excel et LibreOffice (FR).
  * Chaque ligne est sauvegardée immédiatement (flush).
  */
@@ -29,7 +29,7 @@ class CsvRecorder(private val context: Context) {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, fileName)
             put(MediaStore.Downloads.MIME_TYPE, "text/csv")
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/CoupeOBD")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/VroumVroumScan")
         }
         val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IllegalStateException("Impossible de créer le fichier")

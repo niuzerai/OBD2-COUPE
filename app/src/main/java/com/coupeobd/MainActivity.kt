@@ -6,16 +6,19 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Outline
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -45,6 +48,10 @@ class MainActivity : AppCompatActivity() {
     private val ticker = object : Runnable {
         override fun run() {
             screen?.tick()
+            AppState.session?.let {
+                it.speedMode = Prefs.speedMode(this@MainActivity)
+                if (screenName != "graphs") it.focus = emptySet()
+            }
             applyKeepScreen()
             handler.postDelayed(this, 250)
         }
@@ -164,8 +171,28 @@ class MainActivity : AppCompatActivity() {
         private lateinit var st: TextView
         override fun build(): View {
             val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(label("HYUNDAI COUPE", 30f, Pal.cyan, true), lp(top = 8))
-            col.addView(label("OBD · diagnostic et enregistrement", 14f, Pal.dim), lp(bottom = 14))
+            val logo = ImageView(this@MainActivity).apply {
+                setImageDrawable(LayerDrawable(arrayOf(
+                    resources.getDrawable(R.drawable.ic_launcher_background, theme),
+                    resources.getDrawable(R.drawable.ic_launcher_foreground, theme)
+                )))
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(v: View, o: Outline) {
+                        o.setRoundRect(0, 0, v.width, v.height, v.width * 0.22f)
+                    }
+                }
+            }
+            val head = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+            head.addView(logo, LinearLayout.LayoutParams(dp(84), dp(84)))
+            val names = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), 0, 0, 0)
+                addView(label("VroumVroumScan", 28f, Pal.cyan, true))
+                addView(label("Scan OBD · valeurs en direct · enregistrement", 13f, Pal.dim))
+            }
+            head.addView(names)
+            col.addView(head, lp(top = 4, bottom = 16))
             col.addView(menuCard("Adaptateur Bluetooth", "Connecter ou changer d'adaptateur", Pal.cyan) { show("connect") }, lp(bottom = 10))
             col.addView(menuCard("Graphiques", "Valeurs en direct, courbes, enregistrement", Pal.pink) { show("graphs") }, lp(bottom = 10))
             col.addView(menuCard("Enregistrements", "Retrouver, ouvrir ou partager tes CSV", Pal.violet) { show("records") }, lp(bottom = 10))
@@ -298,7 +325,7 @@ class MainActivity : AppCompatActivity() {
         private var pendingSince = 0L
         private var rev = 0
 
-        private val CLASSIC = listOf("SPEED", "RPM", "COOLANT_TEMP", "THROTTLE_POS", "ENGINE_LOAD", "INTAKE_TEMP", "FUEL_LEVEL")
+        private val CLASSIC = listOf("SPEED", "RPM", "COOLANT_TEMP", "THROTTLE_POS", "ENGINE_LOAD", "CALC_CONSUMPTION", "INTAKE_TEMP", "FUEL_LEVEL")
 
         override fun build(): View {
             val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
@@ -391,6 +418,7 @@ class MainActivity : AppCompatActivity() {
                 rebuild(s)
             }
             if (s == null) { recBtn.isEnabled = false; return }
+            s.focus = blocks.map { it.name }.toSet()
             val win = Prefs.windowMs(this@MainActivity)
             val t0 = System.currentTimeMillis() - win
             for (b in blocks) {
@@ -404,7 +432,8 @@ class MainActivity : AppCompatActivity() {
                 s.recording -> "■  Arrêter l'enregistrement"
                 else -> "●  Démarrer l'enregistrement"
             }
-            info.text = if (s.recording) "● REC ${s.recLines} lignes · %.1f/s".format(s.rate) else s.message
+            info.text = if (s.recording) "● REC ${s.recLines} lignes · %.1f valeurs/s".format(s.rate)
+            else s.message.ifEmpty { "%.1f valeurs/s".format(s.rate) }
             info.setTextColor(if (s.recording) Pal.pink else Pal.dim)
         }
     }
@@ -490,10 +519,18 @@ class MainActivity : AppCompatActivity() {
                         show("settings")
                     }.setNegativeButton("Annuler", null).show()
             }, lp(bottom = 10))
+            col.addView(row("Vitesse de lecture", Prefs.SPEED_LABELS[Prefs.speedMode(c)]) {
+                AlertDialog.Builder(c).setTitle("Vitesse de lecture")
+                    .setSingleChoiceItems(Prefs.SPEED_LABELS, Prefs.speedMode(c)) { d, i ->
+                        Prefs.setSpeedMode(c, i)
+                        d.dismiss()
+                        show("settings")
+                    }.setNegativeButton("Annuler", null).show()
+            }, lp(bottom = 10))
             col.addView(toggle("Garder l'écran allumé pendant la connexion", Prefs.keepScreen(c)) { Prefs.setKeepScreen(c, it) }, lp(bottom = 10))
             col.addView(toggle("Lecture rapide (requêtes groupées)", Prefs.batching(c)) { Prefs.setBatching(c, it) }, lp(bottom = 4))
             col.addView(label("La lecture rapide est testée à chaque connexion : si le calculateur ne la supporte pas, elle est désactivée automatiquement. Changement pris en compte à la prochaine connexion.", 12f, Pal.dim), lp(bottom = 10))
-            col.addView(label("Les fichiers sont enregistrés dans Téléchargements/CoupeOBD.", 12f, Pal.dim), lp())
+            col.addView(label("Les fichiers sont enregistrés dans Téléchargements/VroumVroumScan. Les valeurs que ta voiture ne mesure pas restent vides dans le CSV.", 12f, Pal.dim), lp())
             return ScrollView(c).apply { addView(col) }
         }
     }

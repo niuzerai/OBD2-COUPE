@@ -33,8 +33,12 @@ object Recordings {
             MediaStore.Downloads.DATE_ADDED
         )
         val selection =
-            "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
-        val args = arrayOf(Environment.DIRECTORY_DOWNLOADS + "/CoupeOBD%", "%.csv")
+            "(${MediaStore.Downloads.RELATIVE_PATH} LIKE ? OR ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?) AND ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
+        val args = arrayOf(
+            Environment.DIRECTORY_DOWNLOADS + "/VroumVroumScan%",
+            Environment.DIRECTORY_DOWNLOADS + "/CoupeOBD%", // anciens enregistrements
+            "%.csv"
+        )
         context.contentResolver.query(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args,
             "${MediaStore.Downloads.DATE_ADDED} DESC"

@@ -48,6 +48,11 @@ class ObdSession(
         val SPP: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
         const val SLOW_EVERY = 10
         const val RECONNECT_TRIES = 5
+        val CORE = setOf(
+            "RPM", "SPEED", "THROTTLE_POS", "ENGINE_LOAD", "MAF", "SHORT_FUEL_TRIM_1", "LONG_FUEL_TRIM_1",
+            "SHORT_FUEL_TRIM_2", "LONG_FUEL_TRIM_2", "O2_B1S1", "O2_B1S2", "O2_B2S1", "O2_B2S2",
+            "TIMING_ADVANCE", "INTAKE_PRESSURE"
+        )
         val DEMO_NAMES = setOf(
             "FUEL_STATUS", "ENGINE_LOAD", "COOLANT_TEMP", "SHORT_FUEL_TRIM_1", "LONG_FUEL_TRIM_1",
             "RPM", "SPEED", "TIMING_ADVANCE", "INTAKE_TEMP", "MAF", "THROTTLE_POS",
@@ -65,6 +70,8 @@ class ObdSession(
     @Volatile var recLines = 0
     @Volatile var recFileName = ""
     @Volatile var message = ""
+    @Volatile var focus: Set<String> = emptySet()   // valeurs affichées à l'écran : lues en priorité
+    @Volatile var speedMode = 1                      // 0 = tout à chaque tour, 1 = équilibré, 2 = rapide
     @Volatile private var stopFlag = false
     @Volatile private var recRequest = 0 // 1 = démarrer, 2 = arrêter
 
@@ -82,9 +89,13 @@ class ObdSession(
     private var batchFail = 0
     private val startMs = System.currentTimeMillis()
     private var recStartMs = 0L
+    private var liveStartMs = 0L
+    private var reads = 0L
+    private var prevSpeed: Double? = null
+    private var prevSpeedT = 0L
 
     /** Paramètres disponibles, y compris la tension batterie mesurée par l'adaptateur. */
-    fun allDefs(): List<PidDef> = defs + Pids.elm
+    fun allDefs(): List<PidDef> = defs + Pids.elm + Pids.calc
 
     fun startRecording() { recRequest = 1 }
     fun stopRecording() { recRequest = 2 }
@@ -152,7 +163,9 @@ class ObdSession(
 
     private fun finishSetup() {
         byPid = defs.associateBy { it.pid }
-        columns = listOf("temps_s") + defs.map { it.name } + "ELM_VOLTAGE"
+        // base complète : toutes les valeurs connues ; celles que la voiture ne mesure pas restent vides
+        val extra = defs.filter { it.pid >= 0 && it.pid !in Pids.known }.map { it.name }
+        columns = listOf("temps_s") + Pids.all.map { it.name } + extra + "ELM_VOLTAGE" + Pids.calc.map { it.name }
     }
 
     @SuppressLint("MissingPermission")
@@ -279,6 +292,38 @@ class ObdSession(
         values[name] = shown
         csv[name] = if (num != null) shown.replace('.', ',') else shown
         if (num != null) series.getOrPut(name) { Series() }.add(System.currentTimeMillis(), num)
+        if (!name.startsWith("CALC_")) reads++
+        when (name) {
+            "SHORT_FUEL_TRIM_1", "LONG_FUEL_TRIM_1", "MAF", "FUEL_RATE", "SPEED" -> derive()
+        }
+        if (name == "SPEED" && num != null) {
+            val now = System.currentTimeMillis()
+            val p = prevSpeed
+            if (p != null) {
+                val dt = (now - prevSpeedT) / 1000.0
+                if (dt in 0.2..3.0) setCalc("CALC_ACCEL", (num - p) / 3.6 / dt)
+            }
+            prevSpeed = num
+            prevSpeedT = now
+        }
+    }
+
+    private fun num(name: String): Double? = values[name]?.toDoubleOrNull()
+
+    private fun setCalc(name: String, v: Double?) {
+        if (v == null) { values[name] = ""; csv[name] = "" } else record(name, fmt(v), v)
+    }
+
+    /** Valeurs calculées : correction totale, débit et consommation estimés (essence, mélange stœchiométrique). */
+    private fun derive() {
+        val st = num("SHORT_FUEL_TRIM_1")
+        val lt = num("LONG_FUEL_TRIM_1")
+        if (st != null && lt != null) setCalc("CALC_TRIM_TOTAL_B1", st + lt)
+        val maf = num("MAF")
+        val flow = if (maf != null) maf * 0.3287 else num("FUEL_RATE")
+        if (flow != null) setCalc("CALC_FUEL_RATE", flow)
+        val speed = num("SPEED")
+        if (flow != null && speed != null) setCalc("CALC_CONSUMPTION", if (speed >= 3) flow / speed * 100 else null)
     }
 
     private fun store(d: PidDef, data: IntArray) {
@@ -328,24 +373,37 @@ class ObdSession(
         record("ELM_VOLTAGE", m, m.toDoubleOrNull())
     }
 
+    /** Toutes les combien de tours une valeur est relue (1 = à chaque tour). */
+    private fun period(d: PidDef): Int = when {
+        speedMode == 0 -> if (d.slow) 10 else 1
+        d.name in focus -> if (d.slow) 3 else 1
+        speedMode == 1 -> if (d.name in CORE) 1 else if (d.slow) 10 else 3
+        else -> if (d.name == "RPM" || d.name == "SPEED") 1 else 10
+    }
+
     private fun pollLoop() {
+        if (liveStartMs == 0L) liveStartMs = System.currentTimeMillis()
         while (!stopFlag) {
-            val full = cycle % SLOW_EVERY == 0
-            val todo = if (full) defs else defs.filter { !it.slow }
+            val todo = defs.filter { (cycle + it.pid) % period(it) == 0 }
+            if (todo.isEmpty()) sleep(50)
             for (chunk in todo.filter { it.len > 0 }.chunked(max(1, batchSize))) {
                 if (stopFlag) return
                 handleRecRequest()
                 readBatch(chunk)
+                writeRow()
             }
             for (d in todo.filter { it.len == 0 }) {
                 if (stopFlag) return
                 handleRecRequest()
                 readSingle(d)
+                writeRow()
             }
-            if (full) readVoltage()
-            writeRow()
+            if (cycle % SLOW_EVERY == 0) {
+                readVoltage()
+                writeRow()
+            }
             cycle++
-            rate = cycle * 1000.0 / max(1L, System.currentTimeMillis() - startMs)
+            rate = reads * 1000.0 / max(1L, System.currentTimeMillis() - liveStartMs)
         }
     }
 
@@ -441,7 +499,7 @@ class ObdSession(
             val n = recorder.lines
             val name = recorder.fileName
             recorder.close()
-            message = "Enregistrement terminé : Téléchargements/CoupeOBD/$name ($n lignes)"
+            message = "Enregistrement terminé : Téléchargements/VroumVroumScan/$name ($n lignes)"
         }
         recording = false
     }

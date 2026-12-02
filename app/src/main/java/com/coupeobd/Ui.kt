@@ -34,6 +34,13 @@ object Prefs {
     fun windowMs(c: Context) = WINDOWS[windowIdx(c)]
     fun keepScreen(c: Context) = p(c).getBoolean("keep_screen", true)
     fun setKeepScreen(c: Context, v: Boolean) = p(c).edit().putBoolean("keep_screen", v).apply()
+    val SPEED_LABELS = arrayOf(
+        "Complète : toutes les valeurs à chaque tour (plus lent)",
+        "Équilibrée (conseillé)",
+        "Rapide : priorité aux valeurs affichées"
+    )
+    fun speedMode(c: Context) = p(c).getInt("speed", 1)
+    fun setSpeedMode(c: Context, v: Int) = p(c).edit().putInt("speed", v).apply()
     fun batching(c: Context) = p(c).getBoolean("batching", true)
     fun setBatching(c: Context, v: Boolean) = p(c).edit().putBoolean("batching", v).apply()
     fun lastMac(c: Context): String? = p(c).getString("last_mac", null)
@@ -188,7 +195,7 @@ class SignalBlock(
 
     fun update(shown: String?, pts: List<Pair<Long, Double>>, windowMs: Long) {
         value.text = when {
-            shown == null -> "--"
+            shown.isNullOrEmpty() -> "--"
             isText -> shown
             else -> "$shown $unit"
         }
