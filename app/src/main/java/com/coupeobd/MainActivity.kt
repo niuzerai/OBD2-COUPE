@@ -6,11 +6,6 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,13 +14,14 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.CheckBox
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -33,919 +29,472 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import java.util.Locale
-
-private enum class Screen {
-    HOME, BLUETOOTH, GRAPHS, RECORDINGS, SETTINGS
-}
-
-private enum class GraphTab(val title: String) {
-    CLASSIC("Classique"),
-    MECHANICAL("Mécanique"),
-    ELECTRONIC("Électronique"),
-    CUSTOM("Personnalisé")
-}
-
-private class SparklineView(context: Context) : View(context) {
-    private var samples: List<TimeSample> = emptyList()
-    private var windowMs: Long = 30_000L
-    private var lineColor: Int = Color.parseColor("#01CDFE")
-
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 4f
-    }
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.5f
-        color = Color.argb(45, 160, 175, 200)
-    }
-
-    fun updateData(newSamples: List<TimeSample>, newWindowMs: Long, color: Int) {
-        samples = newSamples
-        windowMs = newWindowMs
-        lineColor = color
-        linePaint.color = lineColor
-        fillPaint.color = Color.argb(38, Color.red(lineColor), Color.green(lineColor), Color.blue(lineColor))
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 4f || h <= 4f) return
-
-        canvas.drawLine(0f, h * 0.25f, w, h * 0.25f, gridPaint)
-        canvas.drawLine(0f, h * 0.50f, w, h * 0.50f, gridPaint)
-        canvas.drawLine(0f, h * 0.75f, w, h * 0.75f, gridPaint)
-
-        if (samples.size < 2) return
-
-        val now = System.currentTimeMillis()
-        val startMs = now - windowMs
-        val minVal = samples.minOf { it.value }
-        val maxVal = samples.maxOf { it.value }
-        val spanVal = if ((maxVal - minVal) < 0.0001) 1.0 else (maxVal - minVal)
-
-        val padY = 8f
-        val drawH = (h - padY * 2f).coerceAtLeast(1f)
-
-        val strokePath = Path()
-        val fillPath = Path()
-
-        samples.forEachIndexed { idx, s ->
-            val xFrac = ((s.timeMs - startMs).toFloat() / windowMs.toFloat()).coerceIn(0f, 1f)
-            val x = xFrac * w
-            val yFrac = ((s.value - minVal) / spanVal).toFloat().coerceIn(0f, 1f)
-            val y = padY + (1f - yFrac) * drawH
-
-            if (idx == 0) {
-                strokePath.moveTo(x, y)
-                fillPath.moveTo(x, h)
-                fillPath.lineTo(x, y)
-            } else {
-                strokePath.lineTo(x, y)
-                fillPath.lineTo(x, y)
-            }
-            if (idx == samples.lastIndex) {
-                fillPath.lineTo(x, h)
-                fillPath.close()
-            }
-        }
-
-        canvas.drawPath(fillPath, fillPaint)
-        canvas.drawPath(strokePath, linePaint)
-    }
-}
 
 class MainActivity : AppCompatActivity() {
 
-    private var session: ObdSession? = null
-    private var currentScreen = Screen.HOME
-    private var currentGraphTab = GraphTab.CLASSIC
-
     private val handler = Handler(Looper.getMainLooper())
-    private val prefs by lazy { getSharedPreferences("coupeobd", MODE_PRIVATE) }
-
-    private lateinit var rootContainer: LinearLayout
-    private lateinit var contentContainer: LinearLayout
-    private lateinit var footerStatusView: TextView
-
-    private var btSubStatusView: TextView? = null
-    private var btSubDetailView: TextView? = null
-    private var graphRecBtn: Button? = null
-    private var graphRecInfoView: TextView? = null
-    private var graphChartsContainer: LinearLayout? = null
-
-    private var pendingRec: Boolean? = null
-    private var pendingSince = 0L
+    private lateinit var content: FrameLayout
+    private lateinit var backBtn: Button
+    private lateinit var titleView: TextView
+    private var screen: Screen? = null
+    private var screenName = "home"
 
     private val permLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
-                renderScreen()
-            } else {
-                Toast.makeText(
-                    this,
-                    "Permission Bluetooth refusée : autorise-la dans les réglages.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { show("connect") }
 
-    private val refresh = object : Runnable {
+    private val ticker = object : Runnable {
         override fun run() {
-            updateLiveUi()
-            handler.postDelayed(this, 200)
+            screen?.tick()
+            applyKeepScreen()
+            handler.postDelayed(this, 250)
         }
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
+    private val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
 
-    private fun isNightActive(): Boolean {
-        val mode = prefs.getString("theme_mode", "system") ?: "system"
-        return when (mode) {
-            "light" -> false
-            "dark" -> true
-            else -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                android.content.res.Configuration.UI_MODE_NIGHT_YES
+    private fun lp(top: Int = 0, bottom: Int = 0, weight: Float = 0f, height: Int = WRAP) =
+        LinearLayout.LayoutParams(if (weight > 0f) 0 else MATCH, height, weight).apply {
+            topMargin = dp(top)
+            bottomMargin = dp(bottom)
         }
-    }
 
-    private fun applySavedTheme() {
-        when (prefs.getString("theme_mode", "system")) {
-            "light" -> AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
-            "dark" -> AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
-            else -> AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
-        }
-    }
+    private fun side(w: Float = 1f, left: Int = 0) =
+        LinearLayout.LayoutParams(0, WRAP, w).apply { leftMargin = dp(left) }
 
-    private fun getWindowMs(): Long {
-        return when (prefs.getLong("graph_window_ms", 30_000L)) {
-            10_000L -> 10_000L
-            30_000L -> 30_000L
-            60_000L -> 60_000L
-            600_000L -> 600_000L
-            else -> 30_000L
-        }
-    }
-
-    private fun getCustomPids(): Set<String> {
-        return prefs.getStringSet("custom_pids", setOf("SPEED", "RPM", "COOLANT_TEMP", "THROTTLE_POS"))
-            ?.toSet() ?: emptySet()
-    }
-
-    private fun setCustomPids(values: Set<String>) {
-        prefs.edit().putStringSet("custom_pids", values).apply()
-    }
-
-    private fun getSelectedRecordPids(): Set<String>? {
-        val raw = prefs.getString("record_pids_csv", null) ?: return null
-        if (raw.isBlank()) return null
-        return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-    }
-
-    private fun setSelectedRecordPids(values: Set<String>?) {
-        if (values == null) {
-            prefs.edit().remove("record_pids_csv").apply()
-        } else {
-            prefs.edit().putString("record_pids_csv", values.joinToString(",")).apply()
-        }
-    }
-
+    // ---------------------------------------------------------------- cycle de vie
     override fun onCreate(savedInstanceState: Bundle?) {
-        applySavedTheme()
+        AppCompatDelegate.setDefaultNightMode(Prefs.nightMode(this))
         super.onCreate(savedInstanceState)
+        Pal.update(this)
 
-        val night = isNightActive()
-        val bgColor = if (night) Color.parseColor("#0B0B12") else Color.parseColor("#F4F6FA")
-        val footerBg = if (night) Color.parseColor("#161826") else Color.parseColor("#E3E8F2")
-        val footerText = if (night) Color.parseColor("#05FFA1") else Color.parseColor("#0B5ED7")
-
-        rootContainer = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bgColor)
+            setBackgroundColor(Pal.bg)
         }
-
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val b = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(b.left, b.top, b.right, b.bottom)
+            v.setPadding(dp(14) + b.left, dp(10) + b.top, dp(14) + b.right, dp(10) + b.bottom)
             insets
         }
+        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        backBtn = button("◀ Retour", Pal.dim) { goHome() }
+        titleView = label("", 20f, Pal.cyan, true).apply { setPadding(dp(12), 0, 0, 0) }
+        bar.addView(backBtn)
+        bar.addView(titleView)
+        root.addView(bar, lp(bottom = 8))
+        content = FrameLayout(this)
+        root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        setContentView(root)
 
-        contentContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(12))
-        }
-
-        rootContainer.addView(
-            contentContainer,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-        )
-
-        footerStatusView = TextView(this).apply {
-            text = "Statut : Déconnecté"
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(footerText)
-            setBackgroundColor(footerBg)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-        }
-        rootContainer.addView(
-            footerStatusView,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-
-        setContentView(rootContainer)
-        renderScreen()
-        handler.post(refresh)
-    }
-
-    private fun renderScreen() {
-        val night = isNightActive()
-        val bgColor = if (night) Color.parseColor("#0B0B12") else Color.parseColor("#F4F6FA")
-        val textColor = if (night) Color.parseColor("#F3F4F6") else Color.parseColor("#111827")
-        val accentColor = if (night) Color.parseColor("#01CDFE") else Color.parseColor("#0284C7")
-        val footerBg = if (night) Color.parseColor("#161826") else Color.parseColor("#E3E8F2")
-        val footerText = if (night) Color.parseColor("#05FFA1") else Color.parseColor("#0B5ED7")
-
-        rootContainer.setBackgroundColor(bgColor)
-        footerStatusView.setBackgroundColor(footerBg)
-        footerStatusView.setTextColor(footerText)
-
-        contentContainer.removeAllViews()
-        btSubStatusView = null
-        btSubDetailView = null
-        graphRecBtn = null
-        graphRecInfoView = null
-        graphChartsContainer = null
-
-        when (currentScreen) {
-            Screen.HOME -> buildHomeScreen(textColor, accentColor)
-            Screen.BLUETOOTH -> buildBluetoothScreen(textColor, accentColor)
-            Screen.GRAPHS -> buildGraphsScreen(textColor, accentColor)
-            Screen.RECORDINGS -> buildRecordingsScreen(textColor, accentColor)
-            Screen.SETTINGS -> buildSettingsScreen(textColor, accentColor)
-        }
-        updateLiveUi()
-    }
-
-    private fun makeHeader(title: String, accentColor: Int, showBack: Boolean = true): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(12))
-            if (showBack) {
-                addView(Button(this@MainActivity).apply {
-                    text = "← Accueil"
-                    setOnClickListener {
-                        currentScreen = Screen.HOME
-                        renderScreen()
-                    }
-                })
-            }
-            addView(TextView(this@MainActivity).apply {
-                text = title
-                textSize = 20f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(accentColor)
-                setPadding(if (showBack) dp(12) else 0, 0, 0, 0)
-            })
-        }
-    }
-
-    // ---------------- MENU D'ACCUEIL ----------------
-    private fun buildHomeScreen(textColor: Int, accentColor: Int) {
-        contentContainer.addView(makeHeader("HYUNDAI COUPE · OBD", accentColor, showBack = false))
-
-        contentContainer.addView(TextView(this).apply {
-            text = "Menu principal"
-            textSize = 15f
-            setTextColor(textColor)
-            setPadding(0, 0, 0, dp(12))
-        })
-
-        contentContainer.addView(Button(this).apply {
-            text = "Connecter un adaptateur Bluetooth"
-            setPadding(dp(14), dp(16), dp(14), dp(16))
-            setOnClickListener {
-                currentScreen = Screen.BLUETOOTH
-                renderScreen()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (screenName != "home") goHome() else finish()
             }
         })
-
-        contentContainer.addView(Button(this).apply {
-            text = "Graphiques & Enregistrement CSV"
-            setPadding(dp(14), dp(16), dp(14), dp(16))
-            setOnClickListener {
-                currentScreen = Screen.GRAPHS
-                renderScreen()
-            }
-        })
-
-        contentContainer.addView(Button(this).apply {
-            text = "Mes enregistrements (Ouvrir / Partager)"
-            setPadding(dp(14), dp(16), dp(14), dp(16))
-            setOnClickListener {
-                currentScreen = Screen.RECORDINGS
-                renderScreen()
-            }
-        })
-
-        contentContainer.addView(Button(this).apply {
-            text = "Paramètres"
-            setPadding(dp(14), dp(16), dp(14), dp(16))
-            setOnClickListener {
-                currentScreen = Screen.SETTINGS
-                renderScreen()
-            }
-        })
-
-        contentContainer.addView(Button(this).apply {
-            text = "Mode démo (simulation)"
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            setOnClickListener { startDemo() }
-        })
+        show(savedInstanceState?.getString("screen") ?: "home")
+        handler.post(ticker)
     }
 
-    // ---------------- SOUS-MENU BLUETOOTH ----------------
-    private fun hasBluetoothPermission() =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
-            PackageManager.PERMISSION_GRANTED
-
-    @SuppressLint("MissingPermission")
-    private fun buildBluetoothScreen(textColor: Int, accentColor: Int) {
-        contentContainer.addView(makeHeader("Adaptateur Bluetooth", accentColor))
-
-        btSubStatusView = TextView(this).apply {
-            text = "Statut connexion : En attente"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(textColor)
-            setPadding(0, dp(4), 0, dp(6))
-        }
-        contentContainer.addView(btSubStatusView)
-
-        btSubDetailView = TextView(this).apply {
-            text = ""
-            textSize = 14f
-            setTextColor(Color.parseColor("#FF71CE"))
-            setPadding(0, 0, 0, dp(10))
-        }
-        contentContainer.addView(btSubDetailView)
-
-        if (!hasBluetoothPermission()) {
-            contentContainer.addView(Button(this).apply {
-                text = "Autoriser l'accès Bluetooth"
-                setOnClickListener { permLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) }
-            })
-            return
-        }
-
-        val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
-        if (adapter == null || !adapter.isEnabled) {
-            btSubStatusView?.text = "Statut : Bluetooth désactivé"
-            btSubDetailView?.text = "Active le Bluetooth du téléphone puis réessaie."
-            contentContainer.addView(Button(this).apply {
-                text = "Réessayer"
-                setOnClickListener { renderScreen() }
-            })
-            return
-        }
-
-        val lastMac = prefs.getString("last_mac", null)
-        val devices = adapter.bondedDevices
-            .sortedWith(compareByDescending<BluetoothDevice> { it.address == lastMac }.thenBy { it.name ?: "" })
-
-        if (devices.isEmpty()) {
-            btSubStatusView?.text = "Statut : Aucun périphérique appairé"
-            btSubDetailView?.text = "Associe d'abord l'ELM327 dans Paramètres > Bluetooth (code 1234 ou 0000)."
-            contentContainer.addView(Button(this).apply {
-                text = "Actualiser la liste"
-                setOnClickListener { renderScreen() }
-            })
-            return
-        }
-
-        contentContainer.addView(TextView(this).apply {
-            text = "Périphériques appairés :"
-            textSize = 15f
-            setTextColor(textColor)
-            setPadding(0, 0, 0, dp(8))
-        })
-
-        val listLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        devices.forEach { dev ->
-            val star = if (dev.address == lastMac) "★ " else ""
-            val title = "$star${dev.name ?: "Adaptateur sans nom"} (${dev.address})"
-            listLayout.addView(Button(this).apply {
-                text = title
-                setOnClickListener { connectTo(dev) }
-            })
-        }
-
-        listLayout.addView(Button(this).apply {
-            text = "Réessayer la connexion"
-            setOnClickListener {
-                val target = devices.firstOrNull { it.address == prefs.getString("last_mac", null) } ?: devices.first()
-                connectTo(target)
-            }
-        })
-
-        contentContainer.addView(
-            ScrollView(this).apply { addView(listLayout) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-        )
-    }
-
-    private fun resetSessionForNewConnection() {
-        session?.shutdown()
-        pendingRec = null
-    }
-
-    private fun connectTo(device: BluetoothDevice) {
-        resetSessionForNewConnection()
-        prefs.edit().putString("last_mac", device.address).apply()
-        session = ObdSession(
-            context = applicationContext,
-            device = device,
-            demo = false,
-            selectedRecordPids = getSelectedRecordPids(),
-            activeCategoryProvider = {
-                when (currentGraphTab) {
-                    GraphTab.CLASSIC -> PidCategory.CLASSIC
-                    GraphTab.MECHANICAL -> PidCategory.MECHANICAL
-                    GraphTab.ELECTRONIC -> PidCategory.ELECTRONIC
-                    GraphTab.CUSTOM -> PidCategory.CLASSIC
-                }
-            },
-            customPidsProvider = { getCustomPids() }
-        ).also { it.start() }
-        updateLiveUi()
-    }
-
-    private fun startDemo() {
-        resetSessionForNewConnection()
-        session = ObdSession(
-            context = applicationContext,
-            device = null,
-            demo = true,
-            selectedRecordPids = getSelectedRecordPids(),
-            activeCategoryProvider = {
-                when (currentGraphTab) {
-                    GraphTab.CLASSIC -> PidCategory.CLASSIC
-                    GraphTab.MECHANICAL -> PidCategory.MECHANICAL
-                    GraphTab.ELECTRONIC -> PidCategory.ELECTRONIC
-                    GraphTab.CUSTOM -> PidCategory.CLASSIC
-                }
-            },
-            customPidsProvider = { getCustomPids() }
-        ).also { it.start() }
-        currentScreen = Screen.GRAPHS
-        renderScreen()
-    }
-
-    // ---------------- SOUS-MENU GRAPHIQUES ----------------
-    private fun buildGraphsScreen(textColor: Int, accentColor: Int) {
-        contentContainer.addView(makeHeader("Graphiques & CSV", accentColor))
-
-        val tabRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val tabRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
-        GraphTab.entries.forEachIndexed { index, tab ->
-            val btn = Button(this).apply {
-                text = if (currentGraphTab == tab) "[${tab.title}]" else tab.title
-                setOnClickListener {
-                    currentGraphTab = tab
-                    renderScreen()
-                }
-            }
-            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            if (index < 2) tabRow1.addView(btn, lp) else tabRow2.addView(btn, lp)
-        }
-        contentContainer.addView(tabRow1)
-        contentContainer.addView(tabRow2)
-
-        if (currentGraphTab == GraphTab.CUSTOM) {
-            contentContainer.addView(Button(this).apply {
-                text = "Choisir les valeurs personnalisées"
-                setOnClickListener { openCustomPidsDialog() }
-            })
-        }
-
-        val recRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(6))
-        }
-        graphRecBtn = Button(this).apply {
-            text = "● Enregistrer CSV"
-            setOnClickListener { toggleRecording() }
-        }
-        graphRecInfoView = TextView(this).apply {
-            text = ""
-            textSize = 13f
-            setTextColor(textColor)
-            setPadding(dp(10), 0, 0, 0)
-        }
-        recRow.addView(graphRecBtn)
-        recRow.addView(graphRecInfoView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        contentContainer.addView(recRow)
-
-        graphChartsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        contentContainer.addView(
-            ScrollView(this).apply { addView(graphChartsContainer) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-        )
-        rebuildGraphCards(textColor)
-    }
-
-    private fun pidsForCurrentTab(): List<PidDef> {
-        val s = session
-        val available = if (s != null && s.scannableNames.isNotEmpty()) {
-            Pids.all.filter { it.name in s.scannableNames }
-        } else {
-            Pids.all
-        }
-        return when (currentGraphTab) {
-            GraphTab.CLASSIC -> available.filter { it.category == PidCategory.CLASSIC }
-            GraphTab.MECHANICAL -> available.filter { it.category == PidCategory.MECHANICAL }
-            GraphTab.ELECTRONIC -> available.filter { it.category == PidCategory.ELECTRONIC }
-            GraphTab.CUSTOM -> {
-                val chosen = getCustomPids()
-                available.filter { it.name in chosen }
-            }
-        }
-    }
-
-    private fun rebuildGraphCards(textColor: Int) {
-        val container = graphChartsContainer ?: return
-        container.removeAllViews()
-
-        val night = isNightActive()
-        val cardBg = if (night) Color.parseColor("#141724") else Color.parseColor("#FFFFFF")
-        val lineColor = if (night) Color.parseColor("#01CDFE") else Color.parseColor("#0284C7")
-        val windowSec = getWindowMs() / 1000L
-
-        val defs = pidsForCurrentTab()
-        if (defs.isEmpty()) {
-            container.addView(TextView(this).apply {
-                text = "Aucun paramètre disponible sur cet onglet (connecte l'adaptateur ou choisis des valeurs)."
-                setTextColor(textColor)
-                setPadding(0, dp(12), 0, dp(12))
-            })
-            return
-        }
-
-        defs.forEach { def ->
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setBackgroundColor(cardBg)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-                lp.setMargins(0, 0, 0, dp(10))
-                layoutParams = lp
-            }
-
-            val instantView = TextView(this).apply {
-                text = "${def.labelFr} (${def.name}) : -- ${def.unit}"
-                textSize = 17f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(textColor)
-                tag = "instant_${def.name}"
-            }
-            card.addView(instantView)
-
-            val subLabel = TextView(this).apply {
-                text = "Fenêtre : ${windowSec}s"
-                textSize = 12f
-                setTextColor(if (night) Color.parseColor("#9CA3AF") else Color.parseColor("#4B5563"))
-                setPadding(0, dp(2), 0, dp(6))
-            }
-            card.addView(subLabel)
-
-            val spark = SparklineView(this).apply {
-                tag = "chart_${def.name}"
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(95))
-            }
-            card.addView(spark)
-            container.addView(card)
-        }
-        updateGraphValuesOnly()
-    }
-
-    private fun updateGraphValuesOnly() {
-        val container = graphChartsContainer ?: return
-        val s = session
-        val winMs = getWindowMs()
-        val night = isNightActive()
-        val lineColor = if (night) Color.parseColor("#01CDFE") else Color.parseColor("#0284C7")
-
-        pidsForCurrentTab().forEach { def ->
-            val instantView = container.findViewWithTag<TextView>("instant_${def.name}")
-            val spark = container.findViewWithTag<SparklineView>("chart_${def.name}")
-
-            if (def.numeric != null) {
-                val latest = s?.getLatestNumeric(def.name)
-                val formatted = latest?.let {
-                    var str = String.format(Locale.US, "%.2f", it).trimEnd('0').trimEnd('.')
-                    if (str == "-0" || str.isEmpty()) str = "0"
-                    str
-                } ?: "--"
-                instantView?.text = "${def.labelFr} : $formatted ${def.unit}".trim()
-                val hist = s?.getHistory(def.name, winMs).orEmpty()
-                spark?.updateData(hist, winMs, lineColor)
-            } else {
-                val txt = s?.getLatestText(def.name) ?: "--"
-                instantView?.text = "${def.labelFr} : $txt"
-                spark?.updateData(emptyList(), winMs, lineColor)
-            }
-        }
-    }
-
-    private fun openCustomPidsDialog() {
-        val s = session
-        val candidates = if (s != null && s.scannableNames.isNotEmpty()) {
-            Pids.all.filter { it.name in s.scannableNames }
-        } else {
-            Pids.all
-        }
-        val names = candidates.map { "${it.labelFr} (${it.name})" }.toTypedArray()
-        val keys = candidates.map { it.name }
-        val current = getCustomPids().toMutableSet()
-        val checked = BooleanArray(keys.size) { idx -> keys[idx] in current }
-
-        AlertDialog.Builder(this)
-            .setTitle("Valeurs personnalisées")
-            .setMultiChoiceItems(names, checked) { _, which, isChecked ->
-                if (isChecked) current.add(keys[which]) else current.remove(keys[which])
-            }
-            .setPositiveButton("Valider") { _, _ ->
-                setCustomPids(current)
-                renderScreen()
-            }
-            .setNegativeButton("Annuler", null)
-            .show()
-    }
-
-    private fun toggleRecording() {
-        val s = session ?: return
-        if (s.recording) {
-            pendingRec = false
-            s.stopRecording()
-        } else {
-            pendingRec = true
-            s.startRecording()
-        }
-        pendingSince = System.currentTimeMillis()
-    }
-
-    // ---------------- SOUS-MENU ENREGISTREMENTS ----------------
-    private fun buildRecordingsScreen(textColor: Int, accentColor: Int) {
-        contentContainer.addView(makeHeader("Mes enregistrements", accentColor))
-
-        val list = Recordings.list(this)
-        if (list.isEmpty()) {
-            contentContainer.addView(TextView(this).apply {
-                text = "Aucun fichier CSV enregistré dans Téléchargements/CoupeOBD."
-                setTextColor(textColor)
-            })
-            return
-        }
-
-        val itemsLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        list.forEach { rec ->
-            itemsLayout.addView(Button(this).apply {
-                text = rec.label
-                setOnClickListener { openRecordingMenu(rec) }
-            })
-        }
-        contentContainer.addView(
-            ScrollView(this).apply { addView(itemsLayout) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-        )
-    }
-
-    private fun openRecordingMenu(rec: Recording) {
-        AlertDialog.Builder(this)
-            .setTitle(rec.name)
-            .setItems(arrayOf("Ouvrir", "Partager (Messages, Mail, Discord…)", "Supprimer")) { _, which ->
-                when (which) {
-                    0 -> Recordings.open(this, rec)
-                    1 -> Recordings.share(this, rec)
-                    2 -> {
-                        val ok = Recordings.delete(this, rec)
-                        Toast.makeText(
-                            this,
-                            if (ok) "Fichier supprimé" else "Suppression impossible",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        renderScreen()
-                    }
-                }
-            }
-            .setNegativeButton("Fermer", null)
-            .show()
-    }
-
-    // ---------------- SOUS-MENU PARAMÈTRES ----------------
-    private fun buildSettingsScreen(textColor: Int, accentColor: Int) {
-        contentContainer.addView(makeHeader("Paramètres", accentColor))
-
-        val scroll = ScrollView(this)
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        // 1. Mode Jour / Nuit / Système
-        box.addView(TextView(this).apply {
-            text = "Apparence (Jour / Nuit)"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(textColor)
-            setPadding(0, dp(4), 0, dp(6))
-        })
-
-        val themeGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val rbSystem = RadioButton(this).apply { text = "Auto (tél.)"; setTextColor(textColor) }
-        val rbLight = RadioButton(this).apply { text = "Jour"; setTextColor(textColor) }
-        val rbDark = RadioButton(this).apply { text = "Nuit"; setTextColor(textColor) }
-        themeGroup.addView(rbSystem)
-        themeGroup.addView(rbLight)
-        themeGroup.addView(rbDark)
-
-        when (prefs.getString("theme_mode", "system")) {
-            "light" -> rbLight.isChecked = true
-            "dark" -> rbDark.isChecked = true
-            else -> rbSystem.isChecked = true
-        }
-
-        themeGroup.setOnCheckedChangeListener { _, checkedId ->
-            val mode = when (checkedId) {
-                rbLight.id -> "light"
-                rbDark.id -> "dark"
-                else -> "system"
-            }
-            prefs.edit().putString("theme_mode", mode).apply()
-            applySavedTheme()
-            renderScreen()
-        }
-        box.addView(themeGroup)
-
-        // 2. Fenêtre temporelle des graphiques
-        box.addView(TextView(this).apply {
-            text = "Durée affichée sur les courbes"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(textColor)
-            setPadding(0, dp(14), 0, dp(6))
-        })
-
-        val winGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val windows = listOf(
-            "10s" to 10_000L,
-            "30s" to 30_000L,
-            "1min" to 60_000L,
-            "10min" to 600_000L
-        )
-        val currentWin = getWindowMs()
-        windows.forEach { (label, ms) ->
-            val rb = RadioButton(this).apply {
-                text = label
-                isChecked = currentWin == ms
-                setTextColor(textColor)
-                setOnClickListener {
-                    prefs.edit().putLong("graph_window_ms", ms).apply()
-                    renderScreen()
-                }
-            }
-            winGroup.addView(rb)
-        }
-        box.addView(winGroup)
-
-        // 3. PIDs détectés & sélection enregistrables
-        val s = session
-        val detectSummary = if (s != null) {
-            "Scannables détectés : ${s.scannableNames.size} · Enregistrables : ${s.recordableNames.size}"
-        } else {
-            "Connecte l'adaptateur (ou lance le mode démo) pour scanner les PIDs de la voiture."
-        }
-        box.addView(TextView(this).apply {
-            text = detectSummary
-            textSize = 14f
-            setTextColor(textColor)
-            setPadding(0, dp(16), 0, dp(8))
-        })
-
-        box.addView(Button(this).apply {
-            text = "Choisir les valeurs à enregistrer dans le CSV"
-            setOnClickListener { openRecordPidsDialog() }
-        })
-
-        box.addView(Button(this).apply {
-            text = "Enregistrer TOUTES les valeurs détectées"
-            setOnClickListener {
-                setSelectedRecordPids(null)
-                Toast.makeText(
-                    this@MainActivity,
-                    "Tous les paramètres détectés seront enregistrés (reconnecte pour appliquer).",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        })
-
-        scroll.addView(box)
-        contentContainer.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-    }
-
-    private fun openRecordPidsDialog() {
-        val s = session
-        val pool = if (s != null && s.scannableNames.isNotEmpty()) {
-            Pids.all.filter { it.name in s.scannableNames }
-        } else {
-            Pids.all
-        }
-        val labels = pool.map { "${it.labelFr} (${it.name})" }.toTypedArray()
-        val keys = pool.map { it.name }
-        val current = (getSelectedRecordPids() ?: keys.toSet()).toMutableSet()
-        val checked = BooleanArray(keys.size) { i -> keys[i] in current }
-
-        AlertDialog.Builder(this)
-            .setTitle("Valeurs à enregistrer (CSV)")
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                if (isChecked) current.add(keys[which]) else current.remove(keys[which])
-            }
-            .setPositiveButton("Enregistrer le choix") { _, _ ->
-                setSelectedRecordPids(current)
-                Toast.makeText(
-                    this,
-                    "Sélection sauvegardée (reconnecte l'adaptateur pour mettre à jour les colonnes CSV).",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-            .setNegativeButton("Annuler", null)
-            .show()
-    }
-
-    // ---------------- MISE À JOUR EN DIRECT ----------------
-    private fun updateLiveUi() {
-        val s = session
-        val statusLabel = when {
-            s == null -> "Déconnecté"
-            s.reconnecting -> "Reconnexion..."
-            s.connected -> "Connecté · ${s.protocolName}"
-            else -> "Déconnecté"
-        }
-        footerStatusView.text = "Statut : $statusLabel"
-
-        if (s?.isAlive == true) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-
-        if (currentScreen == Screen.BLUETOOTH) {
-            btSubStatusView?.text = if (s == null) {
-                "Statut : Déconnecté"
-            } else {
-                "Statut : ${s.status}"
-            }
-            btSubDetailView?.text = if (s != null && !s.connected && s.lastErrorHint.isNotEmpty()) {
-                s.lastErrorHint
-            } else {
-                ""
-            }
-        }
-
-        if (currentScreen == Screen.GRAPHS) {
-            val target = pendingRec
-            if (target != null && (s?.recording == target || System.currentTimeMillis() - pendingSince > 5000)) {
-                pendingRec = null
-            }
-            graphRecBtn?.isEnabled = (s?.connected == true) && pendingRec == null
-            graphRecBtn?.text = when {
-                pendingRec != null -> "..."
-                s?.recording == true -> "■ Stop CSV"
-                else -> "● Rec CSV"
-            }
-            graphRecInfoView?.text = when {
-                s?.recording == true -> "REC ${s.recLines} lignes · ${s.recFileName}"
-                s?.message?.isNotEmpty() == true -> s.message
-                else -> ""
-            }
-            updateGraphValuesOnly()
-        }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("screen", screenName)
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(refresh)
-        session?.shutdown()
+        handler.removeCallbacks(ticker)
+        if (isFinishing) AppState.session?.shutdown()
         super.onDestroy()
+    }
+
+    private fun goHome() = show("home")
+
+    private fun show(name: String) {
+        screenName = name
+        val s: Screen = when (name) {
+            "connect" -> ConnectScreen()
+            "graphs" -> GraphsScreen()
+            "records" -> RecordsScreen()
+            "settings" -> SettingsScreen()
+            else -> HomeScreen()
+        }
+        screen = s
+        content.removeAllViews()
+        content.addView(s.build())
+        backBtn.visibility = if (name == "home") View.GONE else View.VISIBLE
+        titleView.text = s.title
+        s.tick()
+    }
+
+    private fun applyKeepScreen() {
+        val s = AppState.session
+        val keep = Prefs.keepScreen(this) && s != null && s.isAlive && s.link != Link.ERROR
+        if (keep) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    abstract inner class Screen(val title: String) {
+        abstract fun build(): View
+        open fun tick() {}
+    }
+
+    // ---------------------------------------------------------------- état de connexion
+    private fun statusInfo(): Pair<String, Int> {
+        val s = AppState.session
+        return when {
+            s == null || s.link == Link.IDLE -> "Déconnecté" to Pal.bad
+            s.link == Link.CONNECTED -> (if (s.demo) "Connecté (mode démo)" else "Connecté") to Pal.ok
+            s.link == Link.ERROR -> "Erreur : ${s.status}" to Pal.bad
+            else -> s.status to Pal.warn
+        }
+    }
+
+    private fun menuCard(title: String, sub: String, accent: Int, onClick: () -> Unit): View =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = box(accent)
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            addView(label(title, 20f, accent, true))
+            addView(label(sub, 13f, Pal.dim))
+            setOnClickListener { onClick() }
+        }
+
+    // ---------------------------------------------------------------- ACCUEIL
+    inner class HomeScreen : Screen("") {
+        private lateinit var st: TextView
+        override fun build(): View {
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(label("HYUNDAI COUPE", 30f, Pal.cyan, true), lp(top = 8))
+            col.addView(label("OBD · diagnostic et enregistrement", 14f, Pal.dim), lp(bottom = 14))
+            col.addView(menuCard("Adaptateur Bluetooth", "Connecter ou changer d'adaptateur", Pal.cyan) { show("connect") }, lp(bottom = 10))
+            col.addView(menuCard("Graphiques", "Valeurs en direct, courbes, enregistrement", Pal.pink) { show("graphs") }, lp(bottom = 10))
+            col.addView(menuCard("Enregistrements", "Retrouver, ouvrir ou partager tes CSV", Pal.violet) { show("records") }, lp(bottom = 10))
+            col.addView(menuCard("Paramètres", "Thème, durée des courbes, options", Pal.ok) { show("settings") }, lp(bottom = 10))
+            st = label("", 18f, Pal.bad, true).apply {
+                gravity = Gravity.CENTER
+                background = box()
+                setPadding(dp(12), dp(14), dp(12), dp(14))
+                setOnClickListener { show("connect") }
+            }
+            val root = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            root.addView(ScrollView(this@MainActivity).apply { addView(col) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            root.addView(st, lp(top = 8))
+            return root
+        }
+
+        override fun tick() {
+            val (txt, col) = statusInfo()
+            st.text = "● $txt"
+            st.setTextColor(col)
+        }
+    }
+
+    // ---------------------------------------------------------------- CONNEXION
+    private fun hasBtPermission() =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    private fun startSession(device: BluetoothDevice?, demo: Boolean) {
+        AppState.session?.shutdown()
+        if (device != null) Prefs.setLastMac(this, device.address)
+        AppState.session = ObdSession(applicationContext, device, demo, Prefs.batching(this)).also { it.start() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun lastDevice(): BluetoothDevice? {
+        val mac = Prefs.lastMac(this) ?: return null
+        val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter ?: return null
+        return try { adapter.getRemoteDevice(mac) } catch (e: Exception) { null }
+    }
+
+    inner class ConnectScreen : Screen("Adaptateur Bluetooth") {
+        private lateinit var stView: TextView
+        private lateinit var detailView: TextView
+        private lateinit var disconnectBtn: Button
+        private lateinit var retryBtn: Button
+
+        @SuppressLint("MissingPermission")
+        override fun build(): View {
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            stView = label("", 22f, Pal.bad, true)
+            detailView = label("", 14f, Pal.text)
+            val card = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = box()
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                addView(stView)
+                addView(detailView, lp(top = 6))
+            }
+            col.addView(card, lp(bottom = 10))
+
+            val row = LinearLayout(this@MainActivity)
+            disconnectBtn = button("Déconnecter", Pal.bad) {
+                AppState.session?.shutdown()
+            }
+            retryBtn = button("Réessayer", Pal.warn) { startSession(lastDevice(), false) }
+            row.addView(disconnectBtn, side())
+            row.addView(retryBtn, side(left = 8))
+            row.addView(button("Mode démo", Pal.violet) { startSession(null, true) }, side(left = 8))
+            col.addView(row, lp(bottom = 14))
+
+            col.addView(label("Appareils Bluetooth associés", 16f, Pal.cyan, true), lp(bottom = 6))
+            if (!hasBtPermission()) {
+                col.addView(label("Autorisation Bluetooth nécessaire.", 14f, Pal.dim), lp(bottom = 6))
+                col.addView(button("Autoriser le Bluetooth") { permLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) }, lp())
+                return ScrollView(this@MainActivity).apply { addView(col) }
+            }
+            val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+            if (adapter == null || !adapter.isEnabled) {
+                col.addView(label("Le Bluetooth est désactivé : active-le puis reviens ici.", 14f, Pal.warn), lp())
+            } else {
+                val last = Prefs.lastMac(this@MainActivity)
+                val devices = adapter.bondedDevices
+                    .sortedWith(compareByDescending<BluetoothDevice> { it.address == last }.thenBy { it.name ?: "" })
+                if (devices.isEmpty()) {
+                    col.addView(label("Aucun appareil associé. Associe d'abord l'adaptateur dans Paramètres > Bluetooth du téléphone (code 1234 ou 0000, contact mis).", 14f, Pal.warn), lp())
+                }
+                for (d in devices) {
+                    val item = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = box(if (d.address == last) Pal.cyan else Pal.edge)
+                        setPadding(dp(14), dp(10), dp(14), dp(10))
+                        addView(label((if (d.address == last) "★ " else "") + (d.name ?: "Sans nom"), 17f, Pal.text, true))
+                        addView(label(d.address, 12f, Pal.dim))
+                        setOnClickListener { startSession(d, false) }
+                    }
+                    col.addView(item, lp(bottom = 8))
+                }
+            }
+            return ScrollView(this@MainActivity).apply { addView(col) }
+        }
+
+        override fun tick() {
+            val s = AppState.session
+            val (txt, color) = statusInfo()
+            stView.text = "● $txt"
+            stView.setTextColor(color)
+            detailView.text = when {
+                s == null -> "Touche ton adaptateur dans la liste pour te connecter."
+                s.link == Link.CONNECTED -> "Protocole : ${s.protocolName}  ·  ${s.defs.size} paramètres détectés" +
+                    (if (s.demo) "\nValeurs simulées." else "")
+                s.link == Link.IDLE -> "Touche ton adaptateur dans la liste pour te connecter."
+                else -> s.detail
+            }
+            disconnectBtn.visibility = if (s != null && s.link != Link.IDLE) View.VISIBLE else View.GONE
+            retryBtn.visibility = if (s != null && s.link == Link.ERROR && !s.demo) View.VISIBLE else View.GONE
+        }
+    }
+
+    // ---------------------------------------------------------------- GRAPHIQUES
+    inner class GraphsScreen : Screen("Graphiques") {
+        private var tab = 0
+        private val tabBtns = ArrayList<Button>()
+        private val blocks = ArrayList<SignalBlock>()
+        private lateinit var list: LinearLayout
+        private lateinit var recBtn: Button
+        private lateinit var info: TextView
+        private var signature = ""
+        private var pendingRec: Boolean? = null
+        private var pendingSince = 0L
+        private var rev = 0
+
+        private val CLASSIC = listOf("SPEED", "RPM", "COOLANT_TEMP", "THROTTLE_POS", "ENGINE_LOAD", "INTAKE_TEMP", "FUEL_LEVEL")
+
+        override fun build(): View {
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            val tabs = LinearLayout(this@MainActivity)
+            val names = listOf("Classique", "Mécanique", "Électronique", "Perso")
+            for ((i, n) in names.withIndex()) {
+                val b = button(n, Pal.cyan, i == tab) { tab = i; styleTabs(); signature = "" }
+                tabBtns.add(b)
+                tabs.addView(b, side(left = if (i == 0) 0 else 6))
+            }
+            col.addView(tabs, lp(bottom = 8))
+            val rec = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+            recBtn = button("●  Démarrer l'enregistrement", Pal.pink) { toggleRec() }
+            info = label("", 12f, Pal.dim, true)
+            rec.addView(recBtn)
+            rec.addView(info, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(10) })
+            col.addView(rec, lp(bottom = 8))
+            list = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(ScrollView(this@MainActivity).apply { addView(list) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            return col
+        }
+
+        private fun styleTabs() {
+            for ((i, b) in tabBtns.withIndex()) {
+                b.setTextColor(if (i == tab) Pal.bg else Pal.cyan)
+                b.background = box(Pal.cyan, if (i == tab) Pal.cyan else Pal.panel)
+            }
+        }
+
+        private fun toggleRec() {
+            val s = AppState.session ?: return
+            if (s.recording) { pendingRec = false; s.stopRecording() } else { pendingRec = true; s.startRecording() }
+            pendingSince = System.currentTimeMillis()
+        }
+
+        private fun tabDefs(s: ObdSession): List<PidDef> {
+            val all = s.allDefs()
+            return when (tab) {
+                0 -> CLASSIC.mapNotNull { n -> all.firstOrNull { it.name == n } }
+                1 -> all.filter { it.cat == 1 }
+                2 -> all.filter { it.cat == 2 }
+                else -> {
+                    val chosen = Prefs.custom(this@MainActivity)
+                    all.filter { it.name in chosen }
+                }
+            }
+        }
+
+        private fun pickCustom(s: ObdSession) {
+            val all = s.allDefs()
+            val chosen = Prefs.custom(this@MainActivity).toMutableSet()
+            val checked = BooleanArray(all.size) { all[it].name in chosen }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Valeurs à afficher")
+                .setMultiChoiceItems(all.map { it.label + (if (it.unit.isNotEmpty()) " (${it.unit})" else "") }.toTypedArray(), checked) { _, i, on -> checked[i] = on }
+                .setPositiveButton("OK") { _, _ ->
+                    Prefs.setCustom(this@MainActivity, all.filterIndexed { i, _ -> checked[i] }.map { it.name })
+                    signature = ""
+                }
+                .setNegativeButton("Annuler", null)
+                .show()
+        }
+
+        private fun rebuild(s: ObdSession?) {
+            list.removeAllViews()
+            blocks.clear()
+            if (s == null || s.link == Link.IDLE || s.link == Link.ERROR && s.defs.isEmpty()) {
+                list.addView(label("Pas de connexion.\nConnecte l'adaptateur ou lance le mode démo depuis le menu Adaptateur.", 15f, Pal.warn), lp(top = 12))
+                list.addView(button("Aller à la connexion") { show("connect") }, lp(top = 10))
+                return
+            }
+            if (tab == 3) {
+                list.addView(button("Choisir les valeurs…", Pal.violet) { pickCustom(s) }, lp(bottom = 8))
+            }
+            val defs = tabDefs(s)
+            if (defs.isEmpty()) list.addView(label("Rien à afficher dans cet onglet pour cette voiture.", 14f, Pal.dim), lp(top = 8))
+            for ((i, d) in defs.withIndex()) {
+                val b = SignalBlock(this@MainActivity, d.name, d.label, d.unit, Pal.series(i), d.num == null)
+                blocks.add(b)
+                list.addView(b, lp(bottom = 8))
+            }
+        }
+
+        override fun tick() {
+            val s = AppState.session
+            val sig = "$tab|${s?.link}|${s?.defs?.size}|${Prefs.custom(this@MainActivity)}"
+            if (sig != signature) {
+                signature = sig
+                styleTabs()
+                rebuild(s)
+            }
+            if (s == null) { recBtn.isEnabled = false; return }
+            val win = Prefs.windowMs(this@MainActivity)
+            val t0 = System.currentTimeMillis() - win
+            for (b in blocks) {
+                b.update(s.values[b.name], if (b.isText) emptyList() else s.series[b.name]?.since(t0) ?: emptyList(), win)
+            }
+            val target = pendingRec
+            if (target != null && (s.recording == target || System.currentTimeMillis() - pendingSince > 6000)) pendingRec = null
+            recBtn.isEnabled = s.link == Link.CONNECTED && pendingRec == null
+            recBtn.text = when {
+                pendingRec != null -> "..."
+                s.recording -> "■  Arrêter l'enregistrement"
+                else -> "●  Démarrer l'enregistrement"
+            }
+            info.text = if (s.recording) "● REC ${s.recLines} lignes · %.1f/s".format(s.rate) else s.message
+            info.setTextColor(if (s.recording) Pal.pink else Pal.dim)
+        }
+    }
+
+    // ---------------------------------------------------------------- ENREGISTREMENTS
+    inner class RecordsScreen : Screen("Enregistrements") {
+        override fun build(): View {
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            val list = Recordings.list(this@MainActivity)
+            if (list.isEmpty()) {
+                col.addView(label("Aucun enregistrement pour l'instant.\nLance-en un depuis le menu Graphiques.", 15f, Pal.dim), lp(top = 12))
+            }
+            for (r in list) {
+                col.addView(menuCard(r.name, r.label.substringAfter("\n"), Pal.violet) { actions(r) }, lp(bottom = 8))
+            }
+            return ScrollView(this@MainActivity).apply { addView(col) }
+        }
+
+        private fun actions(r: Recording) {
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle(r.name)
+                .setItems(arrayOf("Ouvrir avec…", "Partager…", "Supprimer")) { _, which ->
+                    when (which) {
+                        0 -> Recordings.open(this@MainActivity, r)
+                        1 -> Recordings.share(this@MainActivity, r)
+                        2 -> AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Supprimer ce fichier ?")
+                            .setMessage(r.name)
+                            .setPositiveButton("Supprimer") { _, _ ->
+                                val ok = Recordings.delete(this@MainActivity, r)
+                                Toast.makeText(this@MainActivity, if (ok) "Fichier supprimé" else "Suppression impossible", Toast.LENGTH_SHORT).show()
+                                show("records")
+                            }
+                            .setNegativeButton("Annuler", null)
+                            .show()
+                    }
+                }
+                .setNegativeButton("Fermer", null)
+                .show()
+        }
+    }
+
+    // ---------------------------------------------------------------- PARAMÈTRES
+    inner class SettingsScreen : Screen("Paramètres") {
+        private fun row(title: String, value: String, onClick: () -> Unit): View =
+            LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = box()
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                addView(label(title, 16f, Pal.text, true))
+                addView(label(value, 14f, Pal.cyan))
+                setOnClickListener { onClick() }
+            }
+
+        private fun toggle(title: String, on: Boolean, onChange: (Boolean) -> Unit): View =
+            Switch(this@MainActivity).apply {
+                text = title
+                isChecked = on
+                setTextColor(Pal.text)
+                textSize = 16f
+                background = box()
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                setOnCheckedChangeListener { _, c -> onChange(c) }
+            }
+
+        override fun build(): View {
+            val c = this@MainActivity
+            val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(row("Thème", Prefs.THEME_LABELS[Prefs.theme(c)]) {
+                AlertDialog.Builder(c).setTitle("Thème")
+                    .setSingleChoiceItems(Prefs.THEME_LABELS, Prefs.theme(c)) { d, i ->
+                        Prefs.setTheme(c, i)
+                        d.dismiss()
+                        AppCompatDelegate.setDefaultNightMode(Prefs.nightMode(c))
+                        show("settings")
+                    }.setNegativeButton("Annuler", null).show()
+            }, lp(bottom = 10))
+            col.addView(row("Durée affichée sur les courbes", Prefs.WINDOW_LABELS[Prefs.windowIdx(c)]) {
+                AlertDialog.Builder(c).setTitle("Durée des courbes")
+                    .setSingleChoiceItems(Prefs.WINDOW_LABELS, Prefs.windowIdx(c)) { d, i ->
+                        Prefs.setWindowIdx(c, i)
+                        d.dismiss()
+                        show("settings")
+                    }.setNegativeButton("Annuler", null).show()
+            }, lp(bottom = 10))
+            col.addView(toggle("Garder l'écran allumé pendant la connexion", Prefs.keepScreen(c)) { Prefs.setKeepScreen(c, it) }, lp(bottom = 10))
+            col.addView(toggle("Lecture rapide (requêtes groupées)", Prefs.batching(c)) { Prefs.setBatching(c, it) }, lp(bottom = 4))
+            col.addView(label("La lecture rapide est testée à chaque connexion : si le calculateur ne la supporte pas, elle est désactivée automatiquement. Changement pris en compte à la prochaine connexion.", 12f, Pal.dim), lp(bottom = 10))
+            col.addView(label("Les fichiers sont enregistrés dans Téléchargements/CoupeOBD.", 12f, Pal.dim), lp())
+            return ScrollView(c).apply { addView(col) }
+        }
     }
 }
