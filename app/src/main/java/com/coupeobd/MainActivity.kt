@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
         val s: Screen = when (name) {
             "connect" -> ConnectScreen()
             "graphs" -> GraphsScreen()
+            "caps" -> CapsScreen()
             "records" -> RecordsScreen()
             "settings" -> SettingsScreen()
             else -> HomeScreen()
@@ -195,6 +196,7 @@ class MainActivity : AppCompatActivity() {
             col.addView(head, lp(top = 4, bottom = 16))
             col.addView(menuCard("Adaptateur Bluetooth", "Connecter ou changer d'adaptateur", Pal.cyan) { show("connect") }, lp(bottom = 10))
             col.addView(menuCard("Graphiques", "Valeurs en direct, courbes, enregistrement", Pal.pink) { show("graphs") }, lp(bottom = 10))
+            col.addView(menuCard("Tests & capacités", "Ce que le calculateur accepte (lecture seule)", Pal.warn) { show("caps") }, lp(bottom = 10))
             col.addView(menuCard("Enregistrements", "Retrouver, ouvrir ou partager tes CSV", Pal.violet) { show("records") }, lp(bottom = 10))
             col.addView(menuCard("Paramètres", "Thème, durée des courbes, options", Pal.ok) { show("settings") }, lp(bottom = 10))
             st = label("", 18f, Pal.bad, true).apply {
@@ -435,6 +437,57 @@ class MainActivity : AppCompatActivity() {
             info.text = if (s.recording) "● REC ${s.recLines} lignes · %.1f valeurs/s".format(s.rate)
             else s.message.ifEmpty { "%.1f valeurs/s".format(s.rate) }
             info.setTextColor(if (s.recording) Pal.pink else Pal.dim)
+        }
+    }
+
+    // ---------------------------------------------------------------- TESTS & CAPACITÉS
+    inner class CapsScreen : Screen("Tests & capacités") {
+        private lateinit var box: LinearLayout
+        private lateinit var go: Button
+        private lateinit var msg: TextView
+        private var shown: List<CapResult>? = null
+
+        override fun build(): View {
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(label("Détection en lecture seule : l'appli demande au calculateur ce qu'il supporte, sans commander aucun composant ni activer aucune vanne.", 13f, Pal.dim), lp(bottom = 10))
+            go = button("Détecter les capacités", Pal.cyan) {
+                val s = AppState.session
+                if (s == null || s.link != Link.CONNECTED) show("connect") else { shown = null; s.requestCaps() }
+            }
+            col.addView(go, lp(bottom = 10))
+            msg = label("", 14f, Pal.warn)
+            col.addView(msg, lp(bottom = 8))
+            box = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(box)
+            col.addView(label("Les tests de vannes et d'actionneurs passent par des commandes propres à Hyundai, non incluses pour l'instant.", 12f, Pal.dim), lp(top = 10))
+            return ScrollView(this@MainActivity).apply { addView(col) }
+        }
+
+        override fun tick() {
+            val s = AppState.session
+            if (s == null || s.link != Link.CONNECTED) {
+                msg.text = "Connecte d'abord l'adaptateur (ou le mode démo)."
+                go.text = "Aller à la connexion"
+                return
+            }
+            go.text = "Détecter les capacités"
+            go.isEnabled = !s.capsBusy
+            msg.text = if (s.capsBusy) "Détection en cours…" else ""
+            val c = s.caps
+            if (c !== shown && !s.capsBusy) {
+                shown = c
+                box.removeAllViews()
+                for (r in c) {
+                    val item = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = box(if (r.ok) Pal.ok else Pal.edge)
+                        setPadding(dp(14), dp(10), dp(14), dp(10))
+                        addView(label(r.title, 15f, Pal.text, true))
+                        addView(label(r.detail, 13f, if (r.ok) Pal.ok else Pal.dim))
+                    }
+                    box.addView(item, lp(bottom = 8))
+                }
+            }
         }
     }
 

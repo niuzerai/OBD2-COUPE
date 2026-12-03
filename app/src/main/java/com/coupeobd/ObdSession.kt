@@ -16,6 +16,9 @@ import kotlin.math.sin
 
 enum class Link { IDLE, CONNECTING, CONNECTED, RECONNECTING, ERROR }
 
+/** Résultat d'une détection de capacité (lecture seule). */
+class CapResult(val title: String, val ok: Boolean, val detail: String)
+
 /** Historique d'une valeur (sert aux courbes). */
 class Series {
     private val pts = ArrayDeque<Pair<Long, Double>>()
@@ -70,6 +73,9 @@ class ObdSession(
     @Volatile var recLines = 0
     @Volatile var recFileName = ""
     @Volatile var message = ""
+    @Volatile var caps: List<CapResult> = emptyList()
+    @Volatile var capsBusy = false
+    @Volatile private var capsRequest = false
     @Volatile var focus: Set<String> = emptySet()   // valeurs affichées à l'écran : lues en priorité
     @Volatile var speedMode = 1                      // 0 = tout à chaque tour, 1 = équilibré, 2 = rapide
     @Volatile private var stopFlag = false
@@ -97,6 +103,7 @@ class ObdSession(
     /** Paramètres disponibles, y compris la tension batterie mesurée par l'adaptateur. */
     fun allDefs(): List<PidDef> = defs + Pids.elm + Pids.calc
 
+    fun requestCaps() { caps = emptyList(); capsBusy = true; capsRequest = true }
     fun startRecording() { recRequest = 1 }
     fun stopRecording() { recRequest = 2 }
 
@@ -472,7 +479,56 @@ class ObdSession(
         }
     }
 
+    /** Détection en lecture seule : on demande uniquement la liste des identifiants supportés ("<mode>00"). Aucune commande n'est envoyée aux composants. */
+    private fun probeMode(mode: String, title: String): CapResult {
+        if (demo) {
+            sleep(300)
+            return when (mode) {
+                "05" -> CapResult(title, true, "Supporté (simulé). Identifiants : 01 02 03 04 05")
+                "09" -> CapResult(title, true, "Supporté (simulé). Identifiants : 02 04 06")
+                else -> CapResult(title, false, "Non supporté (simulé).")
+            }
+        }
+        val resp = send(mode + "00", 6000) ?: return CapResult(title, false, "Pas de réponse du calculateur.")
+        val lines = cleanLines(resp)
+        val pos = String.format("%02X", mode.toInt(16) + 0x40) + "00"
+        val hit = lines.firstOrNull { it.startsWith(pos) }
+        if (hit != null) {
+            val hex = hit.substring(pos.length)
+            val ids = ArrayList<String>()
+            if (hex.length >= 8) {
+                val mask = hex.substring(0, 8).toLong(16)
+                for (i in 1..32) if (((mask shr (32 - i)) and 1L) == 1L) ids.add(String.format("%02X", i))
+            }
+            return CapResult(title, true,
+                if (ids.isEmpty()) "Supporté, mais aucun test disponible." else "Supporté. Identifiants : " + ids.joinToString(" "))
+        }
+        if (lines.any { it.startsWith("7F$mode") }) return CapResult(title, false, "Non supporté (le calculateur refuse la requête).")
+        return CapResult(title, false, "Non supporté (pas de données).")
+    }
+
+    private fun handleCapsRequest() {
+        if (!capsRequest) return
+        capsRequest = false
+        try {
+            val out = ArrayList<CapResult>()
+            val tank = defs.filter { it.name.startsWith("EVAP_VAPOR_PRESSURE") }
+            out.add(
+                if (tank.isNotEmpty()) CapResult("Capteur de pression de réservoir", true, "Supporté : " + tank.joinToString { it.label })
+                else CapResult("Capteur de pression de réservoir", false, "Non mesuré par cette voiture : la colonne reste vide dans le CSV.")
+            )
+            out.add(probeMode("05", "Mode 05 · résultats des tests des sondes O2"))
+            out.add(probeMode("06", "Mode 06 · résultats des autotests du calculateur"))
+            out.add(probeMode("08", "Mode 08 · commande de composants (tests d'actionneurs)"))
+            out.add(probeMode("09", "Mode 09 · informations du véhicule"))
+            caps = out
+        } finally {
+            capsBusy = false
+        }
+    }
+
     private fun handleRecRequest() {
+        handleCapsRequest()
         when (recRequest) {
             1 -> {
                 recRequest = 0
