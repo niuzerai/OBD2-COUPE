@@ -43,6 +43,16 @@ object Prefs {
     fun setSpeedMode(c: Context, v: Int) = p(c).edit().putInt("speed", v).apply()
     fun batching(c: Context) = p(c).getBoolean("batching", true)
     fun setBatching(c: Context, v: Boolean) = p(c).edit().putBoolean("batching", v).apply()
+    val ORIENT_LABELS = arrayOf("Automatique", "Portrait", "Paysage")
+    fun orientation(c: Context) = p(c).getInt("orientation", 0)
+    fun setOrientation(c: Context, v: Int) = p(c).edit().putInt("orientation", v).apply()
+    fun carMode(c: Context) = p(c).getBoolean("car_mode", false)
+    fun setCarMode(c: Context, v: Boolean) = p(c).edit().putBoolean("car_mode", v).apply()
+    fun tab(c: Context) = p(c).getInt("graph_tab", 0)
+    fun setTab(c: Context, v: Int) = p(c).edit().putInt("graph_tab", v).apply()
+    fun order(c: Context, tab: Int): List<String> =
+        (p(c).getString("order_$tab", "") ?: "").split(",").filter { it.isNotEmpty() }
+    fun setOrder(c: Context, tab: Int, l: List<String>) = p(c).edit().putString("order_$tab", l.joinToString(",")).apply()
     fun lastMac(c: Context): String? = p(c).getString("last_mac", null)
     fun setLastMac(c: Context, v: String) = p(c).edit().putString("last_mac", v).apply()
     fun custom(c: Context): List<String> =
@@ -174,31 +184,57 @@ class ChartView(ctx: Context) : View(ctx) {
     }
 }
 
-/** Un bloc : nom + valeur instantanée en gros, courbe en dessous. */
+/** Un bloc : nom + valeur instantanée en gros, courbe qui remplit la place disponible. */
 class SignalBlock(
     ctx: Context, val name: String, title: String, private val unit: String, color: Int, val isText: Boolean
 ) : LinearLayout(ctx) {
-    private val value = ctx.label("--", if (isText) 16f else 28f, color, true)
+    private val titleView = ctx.label(title, 12f, Pal.dim, true).apply {
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    private val value = ctx.label("--", 22f, color, true).apply { maxLines = 1 }
     private val chart = ChartView(ctx)
 
     init {
         orientation = VERTICAL
         background = ctx.box()
-        setPadding(ctx.dp(12), ctx.dp(8), ctx.dp(12), ctx.dp(8))
+        setPadding(ctx.dp(10), ctx.dp(6), ctx.dp(10), ctx.dp(6))
         chart.color = color
         val head = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(ctx.label(title, 14f, Pal.dim, true), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(titleView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         head.addView(value)
         addView(head)
-        if (!isText) addView(chart, LayoutParams(LayoutParams.MATCH_PARENT, ctx.dp(110)))
+        if (!isText) addView(chart, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    /** Surbrillance pendant un glisser-déposer. */
+    fun highlight(on: Boolean) {
+        background = context.box(if (on) Pal.pink else Pal.edge)
+    }
+
+    private fun nice(s: String): String {
+        val v = s.toDoubleOrNull() ?: return s
+        return when {
+            Math.abs(v) >= 1000 -> String.format("%.0f", v)
+            Math.abs(v) >= 10 -> String.format("%.1f", v)
+            else -> String.format("%.2f", v)
+        }
     }
 
     fun update(shown: String?, pts: List<Pair<Long, Double>>, windowMs: Long) {
-        value.text = when {
+        val txt = when {
             shown.isNullOrEmpty() -> "--"
             isText -> shown
-            else -> "$shown $unit"
+            else -> nice(shown) + " " + unit
         }
+        value.text = txt
+        val minPx = context.spPx(12f)
+        val maxPx = context.spPx(if (isText) 18f else 34f)
+        val byHeight = if (height > 0) height * 0.2f else maxPx
+        val byWidth = if (width > 0) width * 0.62f / Math.max(4f, txt.length * 0.6f) else maxPx
+        value.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(minPx, Math.min(maxPx, Math.min(byHeight, byWidth))))
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_PX,
+            Math.max(context.spPx(10f), Math.min(context.spPx(14f), if (height > 0) height * 0.075f else context.spPx(12f))))
         if (!isText) {
             chart.pts = pts
             chart.windowMs = windowMs

@@ -4,14 +4,19 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.ClipData
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Outline
 import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
+import android.view.DragEvent
 import android.view.Gravity
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -31,16 +36,28 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+
+/** Une ligne de la grille des graphiques : indices des valeurs + poids de hauteur. */
+class GRow(val idx: List<Int>, val w: Float)
 
 class MainActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var content: FrameLayout
-    private lateinit var backBtn: Button
+    private lateinit var topBar: LinearLayout
     private lateinit var titleView: TextView
+    private lateinit var scrim: View
+    private lateinit var drawer: LinearLayout
+    private var dockDot: TextView? = null
+    private val navViews = HashMap<String, View>()
     private var screen: Screen? = null
     private var screenName = "home"
+    private var land = false
+    private var useDock = false
+    private var drawerOpen = false
 
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { show("connect") }
@@ -52,6 +69,7 @@ class MainActivity : AppCompatActivity() {
                 it.speedMode = Prefs.speedMode(this@MainActivity)
                 if (screenName != "graphs") it.focus = emptySet()
             }
+            dockDot?.setTextColor(statusInfo().second)
             applyKeepScreen()
             handler.postDelayed(this, 250)
         }
@@ -69,34 +87,79 @@ class MainActivity : AppCompatActivity() {
     private fun side(w: Float = 1f, left: Int = 0) =
         LinearLayout.LayoutParams(0, WRAP, w).apply { leftMargin = dp(left) }
 
+    private fun navList() = listOf(
+        Triple("home", "ACCUEIL", "🏠"),
+        Triple("graphs", "GRAPHIQUES", "📈"),
+        Triple("caps", "TESTS & CAPACITÉS", "🧪"),
+        Triple("records", "ENREGISTREMENTS", "📁"),
+        Triple("settings", "PARAMÈTRES", "⚙️")
+    )
+
     // ---------------------------------------------------------------- cycle de vie
     override fun onCreate(savedInstanceState: Bundle?) {
         AppCompatDelegate.setDefaultNightMode(Prefs.nightMode(this))
         super.onCreate(savedInstanceState)
         Pal.update(this)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Pal.bg)
+        val car = Prefs.carMode(this)
+        requestedOrientation = when {
+            car || Prefs.orientation(this) == 2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            Prefs.orientation(this) == 1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+        land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        useDock = land
+
+        // mode voiture : plein écran sans barres système
+        val ctrl = WindowCompat.getInsetsController(window, window.decorView)
+        if (car) {
+            ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            ctrl.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            ctrl.show(WindowInsetsCompat.Type.systemBars())
+        }
+
+        val frame = FrameLayout(this).apply { setBackgroundColor(Pal.bg) }
+        ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
             val b = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(dp(14) + b.left, dp(10) + b.top, dp(14) + b.right, dp(10) + b.bottom)
+            v.setPadding(dp(12) + b.left, dp(8) + b.top, dp(12) + b.right, dp(8) + b.bottom)
             insets
         }
-        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        backBtn = button("◀ Retour", Pal.dim) { goHome() }
-        titleView = label("", 20f, Pal.cyan, true).apply { setPadding(dp(12), 0, 0, 0) }
-        bar.addView(backBtn)
-        bar.addView(titleView)
-        root.addView(bar, lp(bottom = 8))
+
+        val main = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        if (useDock) main.addView(buildDock(), LinearLayout.LayoutParams(dp(92), MATCH))
+
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        topBar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        if (!useDock) {
+            topBar.addView(button("☰", Pal.cyan) { setDrawer(!drawerOpen) }.apply { textSize = 20f })
+        }
+        titleView = label("", 20f, Pal.cyan, true).apply { setPadding(dp(14), 0, 0, 0) }
+        topBar.addView(titleView)
+        col.addView(topBar, lp(bottom = 8))
         content = FrameLayout(this)
-        root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        setContentView(root)
+        col.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        main.addView(col, LinearLayout.LayoutParams(0, MATCH, 1f).apply { if (useDock) leftMargin = dp(10) })
+        frame.addView(main, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        scrim = View(this).apply {
+            setBackgroundColor(0x99000000.toInt())
+            visibility = View.GONE
+            setOnClickListener { setDrawer(false) }
+        }
+        frame.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
+        drawer = buildDrawer()
+        frame.addView(drawer, FrameLayout.LayoutParams(dp(290), MATCH))
+        drawer.translationX = -dp(310).toFloat()
+        setContentView(frame)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (screenName != "home") goHome() else finish()
+                when {
+                    drawerOpen -> setDrawer(false)
+                    screenName != "home" -> show("home")
+                    else -> finish()
+                }
             }
         })
         show(savedInstanceState?.getString("screen") ?: "home")
@@ -114,7 +177,56 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun goHome() = show("home")
+    // ---------------------------------------------------------------- navigation : volet latéral (portrait) ou barre latérale (paysage)
+    private fun setDrawer(open: Boolean) {
+        drawerOpen = open
+        scrim.visibility = if (open) View.VISIBLE else View.GONE
+        drawer.animate().translationX(if (open) 0f else -dp(310).toFloat()).setDuration(180).start()
+    }
+
+    private fun drawerItem(key: String, text: String): TextView =
+        label(text, 17f, Pal.text, true).apply {
+            setPadding(dp(14), dp(16), dp(14), dp(16))
+            setOnClickListener { setDrawer(false); show(key) }
+        }
+
+    private fun buildDrawer(): LinearLayout {
+        val d = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Pal.panel)
+            setPadding(dp(8), dp(28), dp(8), dp(16))
+        }
+        d.addView(label("VroumVroumScan", 20f, Pal.cyan, true).apply { setPadding(dp(14), dp(8), dp(14), dp(20)) })
+        for ((key, name, icon) in navList()) {
+            if (key != "settings") d.addView(drawerItem(key, "$icon  $name"))
+        }
+        d.addView(View(this), LinearLayout.LayoutParams(MATCH, 0, 1f))
+        d.addView(drawerItem("settings", "⚙️  PARAMÈTRES"))
+        return d
+    }
+
+    private fun buildDock(): LinearLayout {
+        val short = mapOf("home" to "Accueil", "graphs" to "Graphiques", "caps" to "Tests", "records" to "Fichiers", "settings" to "Réglages")
+        val d = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = box(Pal.edge)
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+        }
+        for ((key, _, icon) in navList()) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setOnClickListener { show(key) }
+            }
+            item.addView(label(icon, 26f).apply { gravity = Gravity.CENTER })
+            item.addView(label(short[key] ?: "", 11f, Pal.dim, true).apply { gravity = Gravity.CENTER })
+            navViews[key] = item
+            d.addView(item, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { bottomMargin = dp(4) })
+        }
+        dockDot = label("●", 22f, Pal.bad).apply { gravity = Gravity.CENTER }
+        d.addView(dockDot, lp())
+        return d
+    }
 
     private fun show(name: String) {
         screenName = name
@@ -129,8 +241,9 @@ class MainActivity : AppCompatActivity() {
         screen = s
         content.removeAllViews()
         content.addView(s.build())
-        backBtn.visibility = if (name == "home") View.GONE else View.VISIBLE
+        topBar.visibility = if (name == "home" || useDock) View.GONE else View.VISIBLE
         titleView.text = s.title
+        for ((k, v) in navViews) v.background = if (k == name) box(Pal.cyan, Pal.bg) else null
         s.tick()
     }
 
@@ -161,7 +274,7 @@ class MainActivity : AppCompatActivity() {
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = box(accent)
-            setPadding(dp(18), dp(14), dp(18), dp(14))
+            setPadding(dp(20), dp(16), dp(20), dp(16))
             addView(label(title, 20f, accent, true))
             addView(label(sub, 13f, Pal.dim))
             setOnClickListener { onClick() }
@@ -170,9 +283,28 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- ACCUEIL
     inner class HomeScreen : Screen("") {
         private lateinit var st: TextView
+
+        private fun addGrid(parent: LinearLayout, cards: List<View>, cols: Int) {
+            var i = 0
+            while (i < cards.size) {
+                val row = LinearLayout(this@MainActivity)
+                for (k in 0 until cols) {
+                    if (i + k < cards.size) {
+                        row.addView(cards[i + k], LinearLayout.LayoutParams(0, WRAP, 1f).apply {
+                            if (k > 0) leftMargin = dp(14)
+                        })
+                    } else {
+                        row.addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(14) })
+                    }
+                }
+                parent.addView(row, lp(bottom = 16))
+                i += cols
+            }
+        }
+
         override fun build(): View {
-            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-            val logo = ImageView(this@MainActivity).apply {
+            val c = this@MainActivity
+            val logo = ImageView(c).apply {
                 setImageDrawable(LayerDrawable(arrayOf(
                     resources.getDrawable(R.drawable.ic_launcher_background, theme),
                     resources.getDrawable(R.drawable.ic_launcher_foreground, theme)
@@ -184,30 +316,30 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            val head = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
-            head.addView(logo, LinearLayout.LayoutParams(dp(84), dp(84)))
-            val names = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), 0, 0, 0)
-                addView(label("VroumVroumScan", 28f, Pal.cyan, true))
-                addView(label("Scan OBD · valeurs en direct · enregistrement", 13f, Pal.dim))
-            }
-            head.addView(names)
-            col.addView(head, lp(top = 4, bottom = 16))
-            col.addView(menuCard("Adaptateur Bluetooth", "Connecter ou changer d'adaptateur", Pal.cyan) { show("connect") }, lp(bottom = 10))
-            col.addView(menuCard("Graphiques", "Valeurs en direct, courbes, enregistrement", Pal.pink) { show("graphs") }, lp(bottom = 10))
-            col.addView(menuCard("Tests & capacités", "Ce que le calculateur accepte (lecture seule)", Pal.warn) { show("caps") }, lp(bottom = 10))
-            col.addView(menuCard("Enregistrements", "Retrouver, ouvrir ou partager tes CSV", Pal.violet) { show("records") }, lp(bottom = 10))
-            col.addView(menuCard("Paramètres", "Thème, durée des courbes, options", Pal.ok) { show("settings") }, lp(bottom = 10))
+            val head = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
+            head.addView(logo, LinearLayout.LayoutParams(dp(72), dp(72)))
+            head.addView(label("VroumVroumScan", 28f, Pal.cyan, true).apply { setPadding(dp(16), 0, 0, 0) })
+
+            val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(head, lp(top = 6, bottom = 26))
+            val cards = listOf(
+                menuCard("Adaptateur Bluetooth", "Connecter ou changer d'adaptateur", Pal.cyan) { show("connect") },
+                menuCard("Graphiques", "Valeurs en direct, courbes, enregistrement", Pal.pink) { show("graphs") },
+                menuCard("Tests & capacités", "Ce que le calculateur accepte (lecture seule)", Pal.warn) { show("caps") },
+                menuCard("Enregistrements", "Retrouver, ouvrir ou partager tes CSV", Pal.violet) { show("records") }
+            )
+            addGrid(col, cards, if (land) 2 else 1)
+
             st = label("", 18f, Pal.bad, true).apply {
                 gravity = Gravity.CENTER
                 background = box()
                 setPadding(dp(12), dp(14), dp(12), dp(14))
                 setOnClickListener { show("connect") }
             }
-            val root = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-            root.addView(ScrollView(this@MainActivity).apply { addView(col) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
-            root.addView(st, lp(top = 8))
+            val root = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+            root.addView(ScrollView(c).apply { addView(col) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            root.addView(menuCard("Paramètres", "Thème, orientation, mode voiture, options", Pal.ok) { show("settings") }, lp(top = 8))
+            root.addView(st, lp(top = 14))
             return root
         }
 
@@ -316,37 +448,61 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- GRAPHIQUES
     inner class GraphsScreen : Screen("Graphiques") {
-        private var tab = 0
+        private var tab = Prefs.tab(this@MainActivity)
         private val tabBtns = ArrayList<Button>()
         private val blocks = ArrayList<SignalBlock>()
-        private lateinit var list: LinearLayout
+        private var names = ArrayList<String>()
+        private lateinit var grid: LinearLayout
+        private lateinit var scroll: ScrollView
         private lateinit var recBtn: Button
+        private lateinit var pickBtn: Button
         private lateinit var info: TextView
         private var signature = ""
         private var pendingRec: Boolean? = null
         private var pendingSince = 0L
-        private var rev = 0
+        private var rows: List<GRow> = emptyList()
+        private val rowViews = ArrayList<LinearLayout>()
+        private var lastAreaH = -1
 
         private val CLASSIC = listOf("SPEED", "RPM", "COOLANT_TEMP", "THROTTLE_POS", "ENGINE_LOAD", "CALC_CONSUMPTION", "INTAKE_TEMP", "FUEL_LEVEL")
 
         override fun build(): View {
-            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-            val tabs = LinearLayout(this@MainActivity)
-            val names = listOf("Classique", "Mécanique", "Électronique", "Perso")
-            for ((i, n) in names.withIndex()) {
-                val b = button(n, Pal.cyan, i == tab) { tab = i; styleTabs(); signature = "" }
+            val c = this@MainActivity
+            val tabs = LinearLayout(c)
+            for ((i, n) in listOf("Classique", "Mécanique", "Électronique", "Perso").withIndex()) {
+                val b = button(n, Pal.cyan, i == tab) { tab = i; Prefs.setTab(c, i); signature = "" }
+                b.maxLines = 1
+                b.setPadding(dp(4), dp(8), dp(4), dp(8))
+                b.setAutoSizeTextTypeUniformWithConfiguration(9, 15, 1, TypedValue.COMPLEX_UNIT_SP)
                 tabBtns.add(b)
                 tabs.addView(b, side(left = if (i == 0) 0 else 6))
             }
-            col.addView(tabs, lp(bottom = 8))
-            val rec = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
             recBtn = button("●  Démarrer l'enregistrement", Pal.pink) { toggleRec() }
+            recBtn.maxLines = 1
+            recBtn.setAutoSizeTextTypeUniformWithConfiguration(9, 15, 1, TypedValue.COMPLEX_UNIT_SP)
             info = label("", 12f, Pal.dim, true)
-            rec.addView(recBtn)
-            rec.addView(info, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(10) })
-            col.addView(rec, lp(bottom = 8))
-            list = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(ScrollView(this@MainActivity).apply { addView(list) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            pickBtn = button("Choisir les valeurs…", Pal.violet) { AppState.session?.let { pickCustom(it) } }
+            pickBtn.visibility = View.GONE
+
+            val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+            if (land) {
+                val row = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
+                row.addView(tabs, LinearLayout.LayoutParams(0, WRAP, 1.3f))
+                row.addView(recBtn, side(1f, 8))
+                row.addView(info, side(0.7f, 8))
+                row.addView(pickBtn, side(0.8f, 8))
+                col.addView(row, lp(bottom = 6))
+            } else {
+                col.addView(tabs, lp(bottom = 8))
+                val rec = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
+                rec.addView(recBtn)
+                rec.addView(info, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(10) })
+                col.addView(rec, lp(bottom = 8))
+                col.addView(pickBtn, lp(bottom = 8))
+            }
+            grid = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+            scroll = ScrollView(c).apply { addView(grid, LinearLayout.LayoutParams(MATCH, WRAP)) }
+            col.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
             return col
         }
 
@@ -391,37 +547,122 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
 
+        /** Répartition : ≤ 8 valeurs sans défilement ; impair → la première en grand ; paysage → colonnes. */
+        private fun layoutRows(n: Int): List<GRow> {
+            val out = ArrayList<GRow>()
+            if (n == 0) return out
+            if (land) {
+                val cols = if (n <= 3) n else if (n <= 8) (n + 1) / 2 else 4
+                var i = 0
+                while (i < n) {
+                    val e = Math.min(n, i + cols)
+                    out.add(GRow((i until e).toList(), 1f))
+                    i = e
+                }
+                return out
+            }
+            when (n) {
+                1 -> out.add(GRow(listOf(0), 1f))
+                2, 4 -> for (k in 0 until n) out.add(GRow(listOf(k), 1f))
+                3 -> { out.add(GRow(listOf(0), 1.5f)); out.add(GRow(listOf(1), 1f)); out.add(GRow(listOf(2), 1f)) }
+                else -> {
+                    var i = 0
+                    if (n % 2 == 1) { out.add(GRow(listOf(0), 1.5f)); i = 1 }
+                    while (i < n) { out.add(GRow(listOf(i, i + 1), 1f)); i += 2 }
+                }
+            }
+            return out
+        }
+
+        private fun move(from: String, to: String) {
+            val a = names.indexOf(from)
+            val b = names.indexOf(to)
+            if (a < 0 || b < 0 || a == b) return
+            names[a] = to
+            names[b] = from
+            Prefs.setOrder(this@MainActivity, tab, names)
+        }
+
+        private fun makeBlock(d: PidDef, i: Int): SignalBlock {
+            val b = SignalBlock(this@MainActivity, d.name, d.label, d.unit, Pal.series(i), d.num == null)
+            // appui long puis glisser : réorganiser les valeurs
+            b.setOnLongClickListener { v ->
+                v.startDragAndDrop(ClipData.newPlainText("n", d.name), View.DragShadowBuilder(v), null, 0)
+                true
+            }
+            b.setOnDragListener { v, ev ->
+                when (ev.action) {
+                    DragEvent.ACTION_DRAG_ENTERED -> (v as SignalBlock).highlight(true)
+                    DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> (v as SignalBlock).highlight(false)
+                    DragEvent.ACTION_DROP -> {
+                        (v as SignalBlock).highlight(false)
+                        val from = ev.clipData?.getItemAt(0)?.text?.toString()
+                        if (from != null) move(from, d.name)
+                    }
+                }
+                true
+            }
+            return b
+        }
+
         private fun rebuild(s: ObdSession?) {
-            list.removeAllViews()
+            grid.removeAllViews()
             blocks.clear()
+            rowViews.clear()
+            rows = emptyList()
+            lastAreaH = -1
             if (s == null || s.link == Link.IDLE || s.link == Link.ERROR && s.defs.isEmpty()) {
-                list.addView(label("Pas de connexion.\nConnecte l'adaptateur ou lance le mode démo depuis le menu Adaptateur.", 15f, Pal.warn), lp(top = 12))
-                list.addView(button("Aller à la connexion") { show("connect") }, lp(top = 10))
+                grid.addView(label("Pas de connexion.\nConnecte l'adaptateur ou lance le mode démo depuis le menu Adaptateur.", 15f, Pal.warn), lp(top = 12))
+                grid.addView(button("Aller à la connexion") { show("connect") }, lp(top = 10))
                 return
             }
-            if (tab == 3) {
-                list.addView(button("Choisir les valeurs…", Pal.violet) { pickCustom(s) }, lp(bottom = 8))
+            val saved = Prefs.order(this@MainActivity, tab)
+            val defs = tabDefs(s).sortedBy { val i = saved.indexOf(it.name); if (i < 0) Int.MAX_VALUE else i }
+            names = ArrayList(defs.map { it.name })
+            if (defs.isEmpty()) {
+                grid.addView(label("Rien à afficher dans cet onglet pour cette voiture.", 14f, Pal.dim), lp(top = 8))
+                return
             }
-            val defs = tabDefs(s)
-            if (defs.isEmpty()) list.addView(label("Rien à afficher dans cet onglet pour cette voiture.", 14f, Pal.dim), lp(top = 8))
-            for ((i, d) in defs.withIndex()) {
-                val b = SignalBlock(this@MainActivity, d.name, d.label, d.unit, Pal.series(i), d.num == null)
-                blocks.add(b)
-                list.addView(b, lp(bottom = 8))
+            for ((i, d) in defs.withIndex()) blocks.add(makeBlock(d, i))
+            rows = layoutRows(defs.size)
+            for (r in rows) {
+                val row = LinearLayout(this@MainActivity)
+                for (idx in r.idx) {
+                    row.addView(blocks[idx], LinearLayout.LayoutParams(0, MATCH, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+                }
+                grid.addView(row, LinearLayout.LayoutParams(MATCH, dp(120)))
+                rowViews.add(row)
+            }
+        }
+
+        /** Hauteur des lignes : tout tient à l'écran jusqu'à 8 valeurs, au-delà on défile. */
+        private fun applyHeights() {
+            val area = scroll.height
+            if (area <= 0 || area == lastAreaH || rows.isEmpty()) return
+            lastAreaH = area
+            val sumW = rows.sumOf { it.w.toDouble() }.toFloat()
+            val div = if (blocks.size <= 8) sumW else if (land) 2f else 4f
+            for ((i, r) in rows.withIndex()) {
+                val p = rowViews[i].layoutParams
+                p.height = (area * r.w / div).toInt()
+                rowViews[i].layoutParams = p
             }
         }
 
         override fun tick() {
+            val c = this@MainActivity
             val s = AppState.session
-            val sig = "$tab|${s?.link}|${s?.defs?.size}|${Prefs.custom(this@MainActivity)}"
+            val sig = "$tab|${s?.link}|${s?.defs?.size}|${Prefs.custom(c)}|${Prefs.order(c, tab)}"
             if (sig != signature) {
                 signature = sig
                 styleTabs()
                 rebuild(s)
             }
+            pickBtn.visibility = if (tab == 3 && s != null) View.VISIBLE else View.GONE
             if (s == null) { recBtn.isEnabled = false; return }
+            applyHeights()
             s.focus = blocks.map { it.name }.toSet()
-            val win = Prefs.windowMs(this@MainActivity)
+            val win = Prefs.windowMs(c)
             val t0 = System.currentTimeMillis() - win
             for (b in blocks) {
                 b.update(s.values[b.name], if (b.isText) emptyList() else s.series[b.name]?.since(t0) ?: emptyList(), win)
@@ -552,37 +793,41 @@ class MainActivity : AppCompatActivity() {
                 setOnCheckedChangeListener { _, c -> onChange(c) }
             }
 
+        private fun choice(title: String, labels: Array<String>, current: Int, save: (Int) -> Unit, after: () -> Unit = { show("settings") }) {
+            AlertDialog.Builder(this@MainActivity).setTitle(title)
+                .setSingleChoiceItems(labels, current) { d, i ->
+                    save(i)
+                    d.dismiss()
+                    after()
+                }.setNegativeButton("Annuler", null).show()
+        }
+
         override fun build(): View {
             val c = this@MainActivity
             val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(toggle("Mode voiture (style CarPlay)", Prefs.carMode(c)) {
+                Prefs.setCarMode(c, it)
+                recreate()
+            }, lp(bottom = 4))
+            col.addView(label("Plein écran en paysage avec barre latérale. Android Auto et CarPlay officiels n'acceptent pas ce type d'appli : c'est un affichage équivalent sur ton écran.", 12f, Pal.dim), lp(bottom = 12))
+            col.addView(row("Orientation", Prefs.ORIENT_LABELS[Prefs.orientation(c)]) {
+                choice("Orientation", Prefs.ORIENT_LABELS, Prefs.orientation(c), { Prefs.setOrientation(c, it) }, { recreate() })
+            }, lp(bottom = 12))
             col.addView(row("Thème", Prefs.THEME_LABELS[Prefs.theme(c)]) {
-                AlertDialog.Builder(c).setTitle("Thème")
-                    .setSingleChoiceItems(Prefs.THEME_LABELS, Prefs.theme(c)) { d, i ->
-                        Prefs.setTheme(c, i)
-                        d.dismiss()
-                        AppCompatDelegate.setDefaultNightMode(Prefs.nightMode(c))
-                        show("settings")
-                    }.setNegativeButton("Annuler", null).show()
-            }, lp(bottom = 10))
+                choice("Thème", Prefs.THEME_LABELS, Prefs.theme(c), { Prefs.setTheme(c, it) }, {
+                    AppCompatDelegate.setDefaultNightMode(Prefs.nightMode(c))
+                    show("settings")
+                })
+            }, lp(bottom = 12))
             col.addView(row("Durée affichée sur les courbes", Prefs.WINDOW_LABELS[Prefs.windowIdx(c)]) {
-                AlertDialog.Builder(c).setTitle("Durée des courbes")
-                    .setSingleChoiceItems(Prefs.WINDOW_LABELS, Prefs.windowIdx(c)) { d, i ->
-                        Prefs.setWindowIdx(c, i)
-                        d.dismiss()
-                        show("settings")
-                    }.setNegativeButton("Annuler", null).show()
-            }, lp(bottom = 10))
+                choice("Durée des courbes", Prefs.WINDOW_LABELS, Prefs.windowIdx(c), { Prefs.setWindowIdx(c, it) })
+            }, lp(bottom = 12))
             col.addView(row("Vitesse de lecture", Prefs.SPEED_LABELS[Prefs.speedMode(c)]) {
-                AlertDialog.Builder(c).setTitle("Vitesse de lecture")
-                    .setSingleChoiceItems(Prefs.SPEED_LABELS, Prefs.speedMode(c)) { d, i ->
-                        Prefs.setSpeedMode(c, i)
-                        d.dismiss()
-                        show("settings")
-                    }.setNegativeButton("Annuler", null).show()
-            }, lp(bottom = 10))
-            col.addView(toggle("Garder l'écran allumé pendant la connexion", Prefs.keepScreen(c)) { Prefs.setKeepScreen(c, it) }, lp(bottom = 10))
+                choice("Vitesse de lecture", Prefs.SPEED_LABELS, Prefs.speedMode(c), { Prefs.setSpeedMode(c, it) })
+            }, lp(bottom = 12))
+            col.addView(toggle("Garder l'écran allumé pendant la connexion", Prefs.keepScreen(c)) { Prefs.setKeepScreen(c, it) }, lp(bottom = 12))
             col.addView(toggle("Lecture rapide (requêtes groupées)", Prefs.batching(c)) { Prefs.setBatching(c, it) }, lp(bottom = 4))
-            col.addView(label("La lecture rapide est testée à chaque connexion : si le calculateur ne la supporte pas, elle est désactivée automatiquement. Changement pris en compte à la prochaine connexion.", 12f, Pal.dim), lp(bottom = 10))
+            col.addView(label("La lecture rapide est testée à chaque connexion : si le calculateur ne la supporte pas, elle est désactivée automatiquement. Changement pris en compte à la prochaine connexion.", 12f, Pal.dim), lp(bottom = 12))
             col.addView(label("Les fichiers sont enregistrés dans Téléchargements/VroumVroumScan. Les valeurs que ta voiture ne mesure pas restent vides dans le CSV.", 12f, Pal.dim), lp())
             return ScrollView(c).apply { addView(col) }
         }
