@@ -101,23 +101,13 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Pal.update(this)
 
-        val car = Prefs.carMode(this)
         requestedOrientation = when {
-            car || Prefs.orientation(this) == 2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            Prefs.orientation(this) == 2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             Prefs.orientation(this) == 1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         useDock = land
-
-        // mode voiture : plein écran sans barres système
-        val ctrl = WindowCompat.getInsetsController(window, window.decorView)
-        if (car) {
-            ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            ctrl.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            ctrl.show(WindowInsetsCompat.Type.systemBars())
-        }
 
         val frame = FrameLayout(this).apply { setBackgroundColor(Pal.bg) }
         ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
@@ -805,11 +795,6 @@ class MainActivity : AppCompatActivity() {
         override fun build(): View {
             val c = this@MainActivity
             val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(toggle("Mode voiture (style CarPlay)", Prefs.carMode(c)) {
-                Prefs.setCarMode(c, it)
-                recreate()
-            }, lp(bottom = 4))
-            col.addView(label("Plein écran en paysage avec barre latérale. Android Auto et CarPlay officiels n'acceptent pas ce type d'appli : c'est un affichage équivalent sur ton écran.", 12f, Pal.dim), lp(bottom = 12))
             col.addView(row("Orientation", Prefs.ORIENT_LABELS[Prefs.orientation(c)]) {
                 choice("Orientation", Prefs.ORIENT_LABELS, Prefs.orientation(c), { Prefs.setOrientation(c, it) }, { recreate() })
             }, lp(bottom = 12))
@@ -828,6 +813,8 @@ class MainActivity : AppCompatActivity() {
             col.addView(toggle("Garder l'écran allumé pendant la connexion", Prefs.keepScreen(c)) { Prefs.setKeepScreen(c, it) }, lp(bottom = 12))
             col.addView(toggle("Lecture rapide (requêtes groupées)", Prefs.batching(c)) { Prefs.setBatching(c, it) }, lp(bottom = 4))
             col.addView(label("La lecture rapide est testée à chaque connexion : si le calculateur ne la supporte pas, elle est désactivée automatiquement. Changement pris en compte à la prochaine connexion.", 12f, Pal.dim), lp(bottom = 12))
+            col.addView(label("ANDROID AUTO", 14f, Pal.cyan, true), lp(top = 8, bottom = 4))
+            col.addView(label("Sur le téléphone : ouvre l'appli Android Auto, touche 10 fois « Version » pour activer le mode développeur, puis menu ⋮ > Paramètres pour développeurs > coche « Sources inconnues ». Reconnecte-toi à la voiture : VroumVroumScan apparaît dans la liste des applis, avec les valeurs de l'onglet Perso (6 maximum) et un bouton REC. Il faut avoir choisi l'adaptateur au moins une fois dans l'appli.", 12f, Pal.dim), lp(bottom = 12))
             col.addView(label("Les fichiers sont enregistrés dans Téléchargements/VroumVroumScan. Les valeurs que ta voiture ne mesure pas restent vides dans le CSV.", 12f, Pal.dim), lp())
             return ScrollView(c).apply { addView(col) }
         }

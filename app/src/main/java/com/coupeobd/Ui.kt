@@ -114,6 +114,16 @@ fun Context.button(s: String, accent: Int = Pal.cyan, selected: Boolean = false,
         setOnClickListener { onClick() }
     }
 
+/** Arrondi d'affichage : peu de décimales pour les grandes valeurs. */
+fun niceValue(s: String): String {
+    val v = s.toDoubleOrNull() ?: return s
+    return when {
+        Math.abs(v) >= 1000 -> String.format("%.0f", v)
+        Math.abs(v) >= 10 -> String.format("%.1f", v)
+        else -> String.format("%.2f", v)
+    }
+}
+
 fun windowLabel(ms: Long): String = if (ms >= 60_000) "${ms / 60_000} min" else "${ms / 1000} s"
 
 /** Courbe des dernières secondes / minutes d'une valeur. */
@@ -212,20 +222,11 @@ class SignalBlock(
         background = context.box(if (on) Pal.pink else Pal.edge)
     }
 
-    private fun nice(s: String): String {
-        val v = s.toDoubleOrNull() ?: return s
-        return when {
-            Math.abs(v) >= 1000 -> String.format("%.0f", v)
-            Math.abs(v) >= 10 -> String.format("%.1f", v)
-            else -> String.format("%.2f", v)
-        }
-    }
-
     fun update(shown: String?, pts: List<Pair<Long, Double>>, windowMs: Long) {
         val txt = when {
             shown.isNullOrEmpty() -> "--"
             isText -> shown
-            else -> nice(shown) + " " + unit
+            else -> niceValue(shown) + " " + unit
         }
         value.text = txt
         val minPx = context.spPx(12f)
