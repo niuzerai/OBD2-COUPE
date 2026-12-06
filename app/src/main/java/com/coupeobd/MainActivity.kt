@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.LayerDrawable
 import android.os.Build
@@ -57,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private var screenName = "home"
     private var land = false
     private var useDock = false
+    private var bottomNav = false
     private var drawerOpen = false
 
     private val permLauncher =
@@ -103,6 +105,20 @@ class MainActivity : AppCompatActivity() {
         Pal.scale = Prefs.SCALES[Prefs.uiScale(this)]
         Pal.compact = resources.configuration.screenHeightDp < 360
 
+        // dessin sous les barres système + zones sûres (encoche, barre de navigation) gérées par les marges
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 28) {
+            val wp = window.attributes
+            wp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = wp
+        }
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !Pal.dark
+            isAppearanceLightNavigationBars = !Pal.dark
+        }
+
         requestedOrientation = when {
             Prefs.orientation(this) == 2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             Prefs.orientation(this) == 1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
@@ -110,28 +126,30 @@ class MainActivity : AppCompatActivity() {
         }
         land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         useDock = land
+        bottomNav = !useDock && Prefs.navBottom(this)
 
         val frame = FrameLayout(this).apply { setBackgroundColor(Pal.bg) }
         ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
-            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val m = if (Pal.compact) 6 else 12
             v.setPadding(dp(m) + b.left, dp(m - 2) + b.top, dp(m) + b.right, dp(m - 2) + b.bottom)
             insets
         }
 
         val main = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        if (useDock) main.addView(buildDock(), LinearLayout.LayoutParams(dp(if (resources.configuration.screenHeightDp < 330) 64 else 92), MATCH))
+        if (useDock) main.addView(buildNav(false), LinearLayout.LayoutParams(dp(if (resources.configuration.screenHeightDp < 330) 64 else 92), MATCH))
 
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         topBar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        if (!useDock) {
-            topBar.addView(button("☰", Pal.cyan) { setDrawer(!drawerOpen) }.apply { textSize = 20f })
+        if (!useDock && !bottomNav) {
+            topBar.addView(button("☰", Pal.cyan) { setDrawer(!drawerOpen) }.apply { textSize = 22f; contentDescription = "Menu" })
         }
         titleView = label("", 20f, Pal.cyan, true).apply { setPadding(dp(14), 0, 0, 0) }
         topBar.addView(titleView)
         col.addView(topBar, lp(bottom = 8))
         content = FrameLayout(this)
         col.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        if (bottomNav) col.addView(buildNav(true), LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
         main.addView(col, LinearLayout.LayoutParams(0, MATCH, 1f).apply { if (useDock) leftMargin = dp(10) })
         frame.addView(main, FrameLayout.LayoutParams(MATCH, MATCH))
 
@@ -198,31 +216,36 @@ class MainActivity : AppCompatActivity() {
         return d
     }
 
-    private fun buildDock(): LinearLayout {
+    private fun buildNav(horizontal: Boolean): View {
         val short = mapOf("home" to "Accueil", "graphs" to "Graphiques", "caps" to "Tests", "records" to "Fichiers", "settings" to "Réglages")
         val hDp = resources.configuration.screenHeightDp
         val itemH = (hDp - 40) / 5f
-        val showLabel = itemH >= 54
-        val iconSp = Math.max(16f, Math.min(28f, itemH * 0.42f))
+        val showLabel = horizontal || itemH >= 56
+        val iconSp = if (horizontal) 22f else Math.max(18f, Math.min(28f, itemH * 0.42f))
         val d = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             background = box(Pal.edge)
-            setPadding(dp(5), dp(6), dp(5), dp(6))
+            setPadding(dp(5), dp(4), dp(5), dp(4))
         }
         for ((key, _, icon) in navList()) {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
+                minimumHeight = dp(48)
+                contentDescription = short[key]          // lecteurs d'écran, même quand le libellé est masqué
                 setOnClickListener { show(key) }
             }
             item.addView(label(icon, iconSp).apply { gravity = Gravity.CENTER })
-            if (showLabel) item.addView(label(short[key] ?: "", 11f, Pal.dim, true).apply { gravity = Gravity.CENTER })
+            if (showLabel) item.addView(label(short[key] ?: "", 12f, Pal.dim, true).apply { gravity = Gravity.CENTER; maxLines = 1 })
             navViews[key] = item
-            d.addView(item, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { bottomMargin = dp(3) })
+            d.addView(item, if (horizontal) LinearLayout.LayoutParams(0, WRAP, 1f)
+                else LinearLayout.LayoutParams(MATCH, 0, 1f).apply { bottomMargin = dp(3) })
         }
+        if (horizontal) return d
         dockDot = label("●", if (showLabel) 22f else 16f, Pal.bad).apply { gravity = Gravity.CENTER }
         d.addView(dockDot, lp())
-        return d
+        // si l'écran est vraiment très court, la barre défile au lieu de rendre les cibles trop petites
+        return ScrollView(this).apply { isFillViewport = true; addView(d) }
     }
 
     private fun show(name: String) {
@@ -237,8 +260,16 @@ class MainActivity : AppCompatActivity() {
         }
         screen = s
         content.removeAllViews()
-        content.addView(s.build())
-        topBar.visibility = if (name == "home" || useDock) View.GONE else View.VISIBLE
+        val v = s.build()
+        // largeur de lecture limitée (tablette portrait, grand écran) ; les graphiques utilisent toute la largeur
+        val capped = name in listOf("connect", "caps", "records", "settings") || (name == "home" && !land)
+        if (capped) {
+            content.addView(MaxWidthLayout(this, 640).apply { addView(v, FrameLayout.LayoutParams(MATCH, MATCH)) },
+                FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER_HORIZONTAL))
+        } else {
+            content.addView(v)
+        }
+        topBar.visibility = if (name == "home" || useDock || bottomNav) View.GONE else View.VISIBLE
         titleView.text = s.title
         for ((k, v) in navViews) v.background = if (k == name) box(Pal.cyan, Pal.bg) else null
         s.tick()
@@ -309,6 +340,7 @@ class MainActivity : AppCompatActivity() {
                 gap = dp(if (Pal.compact) 8 else 14)
                 forceCols = if (land) 0 else 1
                 target = 2.2f
+                maxCellH = if (land) 0 else dp(132)
             }
             grid.addView(MenuTile(c, "Adaptateur Bluetooth", "Connecter ou changer d'adaptateur", Pal.cyan) { show("connect") })
             grid.addView(MenuTile(c, "Graphiques", "Valeurs en direct, courbes, enregistrement", Pal.pink) { show("graphs") })
@@ -624,14 +656,21 @@ class MainActivity : AppCompatActivity() {
             rows = planRows(blocks.size, w, h)
             val sumW = rows.sumOf { it.w.toDouble() }.toFloat()
             val div = if (blocks.size <= 8) sumW else refRows.toFloat()
+            var total = 0
             for (r in rows) {
                 val row = LinearLayout(this@MainActivity)
                 for (idx in r.idx) {
                     row.addView(blocks[idx], LinearLayout.LayoutParams(0, MATCH, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
                 }
-                grid.addView(row, LinearLayout.LayoutParams(MATCH, (h * r.w / div).toInt()))
+                // une case ne devient jamais plus haute que ~1,15 x sa largeur (écran haut et étroit)
+                val cap = ((w / r.idx.size) * 1.15f * r.w).toInt()
+                val rh = Math.max(dp(96), Math.min((h * r.w / div).toInt(), cap))
+                total += rh
+                grid.addView(row, LinearLayout.LayoutParams(MATCH, rh))
                 rowViews.add(row)
             }
+            // le reste de l'espace est réparti en haut et en bas plutôt qu'en grand vide d'un seul côté
+            grid.setPadding(0, Math.max(0, (h - total) / 2), 0, 0)
         }
 
         override fun tick() {
@@ -644,9 +683,10 @@ class MainActivity : AppCompatActivity() {
                 rebuild(s)
             }
             pickBtn.visibility = if (tab == 3 && s != null) View.VISIBLE else View.GONE
-            for (b in tabBtns) b.fitOneLine(15f, 8f)
-            recBtn.fitOneLine(15f, 8f)
-            pickBtn.fitOneLine(15f, 8f)
+            val fullTabs = listOf("Classique", "Mécanique", "Électronique", "Perso")
+            val shortTabs = listOf("Class.", "Méca.", "Élec.", "Perso")
+            for ((i, b) in tabBtns.withIndex()) b.setFitText(fullTabs[i], shortTabs[i], 12f, 15f)
+            pickBtn.setFitText("Choisir les valeurs…", "Valeurs…", 12f, 15f)
             if (s == null) { recBtn.isEnabled = false; return }
             arrange()
             s.focus = blocks.map { it.name }.toSet()
@@ -658,11 +698,12 @@ class MainActivity : AppCompatActivity() {
             val target = pendingRec
             if (target != null && (s.recording == target || System.currentTimeMillis() - pendingSince > 6000)) pendingRec = null
             recBtn.isEnabled = s.link == Link.CONNECTED && pendingRec == null
-            recBtn.text = when {
-                pendingRec != null -> "..."
-                s.recording -> "■  Arrêter l'enregistrement"
-                else -> "●  Démarrer l'enregistrement"
+            val (recFull, recShort) = when {
+                pendingRec != null -> "..." to "..."
+                s.recording -> "■  Arrêter l'enregistrement" to "■ STOP"
+                else -> "●  Démarrer l'enregistrement" to "● REC"
             }
+            recBtn.setFitText(recFull, recShort, 12f, 15f)
             info.text = if (s.recording) "● REC ${s.recLines} lignes · %.1f valeurs/s".format(s.rate)
             else s.message.ifEmpty { "%.1f valeurs/s".format(s.rate) }
             info.setTextColor(if (s.recording) Pal.pink else Pal.dim)
@@ -796,6 +837,11 @@ class MainActivity : AppCompatActivity() {
             col.addView(row("Taille de l'interface", Prefs.SCALE_LABELS[Prefs.uiScale(c)]) {
                 choice("Taille de l'interface", Prefs.SCALE_LABELS, Prefs.uiScale(c), { Prefs.setUiScale(c, it) }, { recreate() })
             }, lp(bottom = 12))
+            col.addView(toggle("Barre de navigation en bas (portrait)", Prefs.navBottom(c)) {
+                Prefs.setNavBottom(c, it)
+                recreate()
+            }, lp(bottom = 4))
+            col.addView(label("Remplace le menu ☰ du haut par une barre en bas de l'écran, plus facile à atteindre au pouce.", 13f, Pal.dim), lp(bottom = 12))
             col.addView(row("Orientation", Prefs.ORIENT_LABELS[Prefs.orientation(c)]) {
                 choice("Orientation", Prefs.ORIENT_LABELS, Prefs.orientation(c), { Prefs.setOrientation(c, it) }, { recreate() })
             }, lp(bottom = 12))

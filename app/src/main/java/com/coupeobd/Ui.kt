@@ -48,6 +48,8 @@ object Prefs {
     val SCALE_LABELS = arrayOf("Petite (80 %)", "Normale (100 %)", "Grande (125 %)", "Très grande (150 %)")
     fun uiScale(c: Context) = p(c).getInt("ui_scale", 1)
     fun setUiScale(c: Context, v: Int) = p(c).edit().putInt("ui_scale", v).apply()
+    fun navBottom(c: Context) = p(c).getBoolean("nav_bottom", false)
+    fun setNavBottom(c: Context, v: Boolean) = p(c).edit().putBoolean("nav_bottom", v).apply()
     val ORIENT_LABELS = arrayOf("Automatique", "Portrait", "Paysage")
     fun orientation(c: Context) = p(c).getInt("orientation", 0)
     fun setOrientation(c: Context, v: Int) = p(c).edit().putInt("orientation", v).apply()
@@ -80,13 +82,13 @@ object Pal {
     val panel: Int get() = c("#150834", "#ffffff")
     val edge: Int get() = c("#3a1c71", "#d8ccf5")
     val text: Int get() = c("#efe6ff", "#1d1033")
-    val dim: Int get() = c("#9a86c9", "#6b5f8a")
-    val cyan: Int get() = c("#01cdfe", "#0891b2")
-    val pink: Int get() = c("#ff71ce", "#d6249f")
-    val violet: Int get() = c("#b967ff", "#7c3aed")
-    val ok: Int get() = c("#05ffa1", "#059669")
-    val warn: Int get() = c("#fffb96", "#b45309")
-    val bad: Int get() = c("#ff2e63", "#dc2626")
+    val dim: Int get() = c("#9a86c9", "#5b5078")
+    val cyan: Int get() = c("#01cdfe", "#0e7490")
+    val pink: Int get() = c("#ff71ce", "#be1e8a")
+    val violet: Int get() = c("#b967ff", "#6d28d9")
+    val ok: Int get() = c("#05ffa1", "#047857")
+    val warn: Int get() = c("#fffb96", "#92400e")
+    val bad: Int get() = c("#ff2e63", "#b91c1c")
     fun series(i: Int): Int = intArrayOf(cyan, pink, ok, violet, warn)[i % 5]
     fun update(ctx: Context) {
         dark = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -96,10 +98,10 @@ object Pal {
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 fun Context.spPx(v: Float): Float = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
-fun Context.label(s: String, size: Float = 14f, color: Int = Pal.text, bold: Boolean = false): TextView =
+fun Context.label(s: String, size: Float = 16f, color: Int = Pal.text, bold: Boolean = false): TextView =
     TextView(this).apply {
         text = s
-        textSize = size * Pal.scale
+        textSize = Math.max(size, 13f) * Pal.scale   // minimum lisible
         setTextColor(color)
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
@@ -117,8 +119,10 @@ fun Context.button(s: String, accent: Int = Pal.cyan, selected: Boolean = false,
         isAllCaps = false
         setTextColor(if (selected) Pal.bg else accent)
         background = box(accent, if (selected) accent else Pal.panel)
-        textSize = 14f * Pal.scale
-        setPadding(dp(12), dp(if (Pal.compact) 5 else 8), dp(12), dp(if (Pal.compact) 5 else 8))
+        textSize = 15f * Pal.scale
+        minHeight = dp(48)
+        minWidth = dp(48)
+        setPadding(dp(12), dp(if (Pal.compact) 4 else 8), dp(12), dp(if (Pal.compact) 4 else 8))
         setOnClickListener { onClick() }
     }
 
@@ -145,7 +149,7 @@ class ChartView(ctx: Context) : View(ctx) {
         strokeJoin = Paint.Join.ROUND
     }
     private val grid = Paint().apply { strokeWidth = 1f }
-    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = ctx.spPx(10f) }
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = ctx.spPx(11f * Pal.scale) }
     private val path = Path()
 
     private fun axis(v: Double) = if (Math.abs(v) >= 100) String.format("%.0f", v) else String.format("%.1f", v)
@@ -153,7 +157,7 @@ class ChartView(ctx: Context) : View(ctx) {
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
-        val left = context.dp(38).toFloat()
+        val left = context.dp(46).toFloat()
         val right = w - context.dp(6)
         val top = context.dp(6).toFloat()
         val bottom = h - context.dp(16)
@@ -212,8 +216,31 @@ fun TextView.fitOneLine(maxSp: Float = 15f, minSp: Float = 8f) {
     p.textSize = px
     val need = p.measureText(text.toString())
     if (need > avail) px = px * avail / need
-    px = Math.max(context.spPx(minSp), px)
+    px = Math.max(context.spPx(minSp * Pal.scale), px)
     if (Math.abs(textSize - px) > 0.5f) setTextSize(TypedValue.COMPLEX_UNIT_PX, px)
+}
+
+/** Choisit le libellé complet s'il tient en lisible (>= minSp), sinon le libellé court. */
+fun TextView.setFitText(full: String, short: String, minSp: Float = 12f, maxSp: Float = 15f) {
+    val avail = width - compoundPaddingLeft - compoundPaddingRight
+    if (avail <= 0) {
+        if (text.isNullOrEmpty()) text = full
+        return
+    }
+    val p = Paint(paint)
+    p.textSize = context.spPx(minSp * Pal.scale)
+    val chosen = if (p.measureText(full) <= avail) full else short
+    if (text.toString() != chosen) text = chosen
+    fitOneLine(maxSp, minSp)
+}
+
+/** Limite la largeur du contenu (tablette portrait, écran étroit et haut, fenêtre large) et le centre. */
+class MaxWidthLayout(ctx: Context, private val maxDp: Int) : android.widget.FrameLayout(ctx) {
+    override fun onMeasure(ws: Int, hs: Int) {
+        val max = context.dp(maxDp)
+        val w = MeasureSpec.getSize(ws)
+        super.onMeasure(if (w > max) MeasureSpec.makeMeasureSpec(max, MeasureSpec.EXACTLY) else ws, hs)
+    }
 }
 
 /** Meilleure grille (lignes, colonnes) pour n cases dans une zone w x h : cases ni trop étirées, peu de cases vides. */
@@ -236,6 +263,7 @@ class TileGrid(ctx: Context) : ViewGroup(ctx) {
     var gap = ctx.dp(12)
     var forceCols = 0
     var target = 2.0f
+    var maxCellH = 0   // évite des cases trop étirées sur les écrans hauts
 
     private fun place(w: Int, h: Int, measure: Boolean) {
         val kids = (0 until childCount).map { getChildAt(it) }.filter { it.visibility != GONE }
@@ -251,7 +279,9 @@ class TileGrid(ctx: Context) : ViewGroup(ctx) {
             rows = g.first
             cols = g.second
         }
-        val ch = (h - gap * (rows - 1)) / rows
+        val chFull = (h - gap * (rows - 1)) / rows
+        val ch = if (maxCellH > 0) Math.min(chFull, maxCellH) else chFull
+        val top = (h - (ch * rows + gap * (rows - 1))) / 2
         for ((i, v) in kids.withIndex()) {
             val r = i / cols
             val c = i % cols
@@ -261,7 +291,7 @@ class TileGrid(ctx: Context) : ViewGroup(ctx) {
                 v.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY))
             } else {
                 val x = c * (cw + gap)
-                val y = r * (ch + gap)
+                val y = top + r * (ch + gap)
                 v.layout(x, y, x + cw, y + ch)
             }
         }
@@ -291,6 +321,7 @@ class MenuTile(ctx: Context, title: String, private val sub: String, accent: Int
         addView(t)
         addView(s)
         if (onClick != null) {
+            contentDescription = "$title. $sub"
             isClickable = true
             setOnClickListener { onClick() }
         }
@@ -313,16 +344,16 @@ class MenuTile(ctx: Context, title: String, private val sub: String, accent: Int
         val pad = (Math.min(w, h) * 0.12f).toInt()
         setPadding(pad, pad / 3, pad, pad / 3)
         val sp = context.spPx(1f) * Pal.scale
-        var tpx = Math.max(sp * 13, Math.min(sp * 28, h * 0.24f))
+        var tpx = Math.max(sp * 16, Math.min(sp * 28, h * 0.24f))
         val p = Paint(t.paint)
         p.textSize = tpx
         val need = p.measureText(t.text.toString())
         val avail = (w - pad * 2).toFloat()
         if (need > avail * 1.8f) tpx = tpx * avail * 1.8f / need
         if (Math.abs(t.textSize - tpx) > 0.5f) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, tpx)
-        val spx = Math.max(sp * 10, Math.min(sp * 15, h * 0.11f))
+        val spx = Math.max(sp * 13, Math.min(sp * 16, h * 0.11f))
         if (Math.abs(s.textSize - spx) > 0.5f) s.setTextSize(TypedValue.COMPLEX_UNIT_PX, spx)
-        s.visibility = if (sub.isEmpty() || h < context.dp(70)) GONE else VISIBLE
+        s.visibility = if (sub.isEmpty() || h < context.dp(84)) GONE else VISIBLE   // on cache le sous-titre plutôt que de le rendre illisible
     }
 }
 
@@ -375,10 +406,10 @@ class SignalBlock(
         } else {
             val byHeight = if (height > 0) height * 0.2f else sp * 34
             val byWidth = if (width > 0) width * 0.62f / Math.max(4f, txt.length * 0.6f) else sp * 34
-            value.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(sp * 12, Math.min(sp * 34, Math.min(byHeight, byWidth))))
+            value.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(sp * 14, Math.min(sp * 34, Math.min(byHeight, byWidth))))
         }
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_PX,
-            Math.max(sp * 10, Math.min(sp * 14, if (height > 0) height * 0.075f else sp * 12)))
+            Math.max(sp * 12, Math.min(sp * 14, if (height > 0) height * 0.075f else sp * 12)))
         if (!isText) {
             chart.pts = pts
             chart.windowMs = windowMs
