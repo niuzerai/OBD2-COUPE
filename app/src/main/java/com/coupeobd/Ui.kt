@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -43,6 +44,10 @@ object Prefs {
     fun setSpeedMode(c: Context, v: Int) = p(c).edit().putInt("speed", v).apply()
     fun batching(c: Context) = p(c).getBoolean("batching", true)
     fun setBatching(c: Context, v: Boolean) = p(c).edit().putBoolean("batching", v).apply()
+    val SCALES = floatArrayOf(0.8f, 1f, 1.25f, 1.5f)
+    val SCALE_LABELS = arrayOf("Petite (80 %)", "Normale (100 %)", "Grande (125 %)", "Très grande (150 %)")
+    fun uiScale(c: Context) = p(c).getInt("ui_scale", 1)
+    fun setUiScale(c: Context, v: Int) = p(c).edit().putInt("ui_scale", v).apply()
     val ORIENT_LABELS = arrayOf("Automatique", "Portrait", "Paysage")
     fun orientation(c: Context) = p(c).getInt("orientation", 0)
     fun setOrientation(c: Context, v: Int) = p(c).edit().putInt("orientation", v).apply()
@@ -68,6 +73,8 @@ object Prefs {
 /** Couleurs : style néon sombre ou version claire, selon le mode jour/nuit. */
 object Pal {
     var dark = true
+    var scale = 1f        // taille de l'interface (réglage)
+    var compact = false   // écran très court (autoradio 1 DIN, paysage)
     private fun c(d: String, l: String): Int = Color.parseColor(if (dark) d else l)
     val bg: Int get() = c("#0b0220", "#f6f2ff")
     val panel: Int get() = c("#150834", "#ffffff")
@@ -92,7 +99,7 @@ fun Context.spPx(v: Float): Float = TypedValue.applyDimension(TypedValue.COMPLEX
 fun Context.label(s: String, size: Float = 14f, color: Int = Pal.text, bold: Boolean = false): TextView =
     TextView(this).apply {
         text = s
-        textSize = size
+        textSize = size * Pal.scale
         setTextColor(color)
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
@@ -110,7 +117,8 @@ fun Context.button(s: String, accent: Int = Pal.cyan, selected: Boolean = false,
         isAllCaps = false
         setTextColor(if (selected) Pal.bg else accent)
         background = box(accent, if (selected) accent else Pal.panel)
-        setPadding(dp(12), dp(8), dp(12), dp(8))
+        textSize = 14f * Pal.scale
+        setPadding(dp(12), dp(if (Pal.compact) 5 else 8), dp(12), dp(if (Pal.compact) 5 else 8))
         setOnClickListener { onClick() }
     }
 
@@ -194,7 +202,131 @@ class ChartView(ctx: Context) : View(ctx) {
     }
 }
 
-/** Un bloc : nom + valeur instantanée en gros, courbe qui remplit la place disponible. */
+/** Réduit un texte d'une ligne pour qu'il tienne dans la largeur de son bouton. */
+fun TextView.fitOneLine(maxSp: Float = 15f, minSp: Float = 8f) {
+    val avail = width - compoundPaddingLeft - compoundPaddingRight
+    if (avail <= 0 || text.isNullOrEmpty()) return
+    maxLines = 1
+    val p = Paint(paint)
+    var px = context.spPx(maxSp * Pal.scale)
+    p.textSize = px
+    val need = p.measureText(text.toString())
+    if (need > avail) px = px * avail / need
+    px = Math.max(context.spPx(minSp), px)
+    if (Math.abs(textSize - px) > 0.5f) setTextSize(TypedValue.COMPLEX_UNIT_PX, px)
+}
+
+/** Meilleure grille (lignes, colonnes) pour n cases dans une zone w x h : cases ni trop étirées, peu de cases vides. */
+fun bestGrid(n: Int, w: Float, h: Float, gap: Float, target: Float): Pair<Int, Int> {
+    var best = Pair(1, Math.max(1, n))
+    var bestScore = Float.MAX_VALUE
+    for (r in 1..Math.max(1, n)) {
+        val c = Math.ceil(n.toDouble() / r).toInt()
+        val cw = (w - gap * (c - 1)) / c
+        val ch = (h - gap * (r - 1)) / r
+        if (cw <= 0f || ch <= 0f) continue
+        val score = Math.abs(Math.log((cw / ch / target).toDouble())).toFloat() + 0.12f * (r * c - n)
+        if (score < bestScore) { bestScore = score; best = Pair(r, c) }
+    }
+    return best
+}
+
+/** Grille qui remplit toute la zone, quelle que soit sa forme (téléphone, tablette, autoradio 1 DIN...). */
+class TileGrid(ctx: Context) : ViewGroup(ctx) {
+    var gap = ctx.dp(12)
+    var forceCols = 0
+    var target = 2.0f
+
+    private fun place(w: Int, h: Int, measure: Boolean) {
+        val kids = (0 until childCount).map { getChildAt(it) }.filter { it.visibility != GONE }
+        val n = kids.size
+        if (n == 0 || w <= 0 || h <= 0) return
+        val rows: Int
+        val cols: Int
+        if (forceCols > 0) {
+            cols = forceCols
+            rows = Math.ceil(n.toDouble() / cols).toInt()
+        } else {
+            val g = bestGrid(n, w.toFloat(), h.toFloat(), gap.toFloat(), target)
+            rows = g.first
+            cols = g.second
+        }
+        val ch = (h - gap * (rows - 1)) / rows
+        for ((i, v) in kids.withIndex()) {
+            val r = i / cols
+            val c = i % cols
+            val inRow = Math.min(cols, n - r * cols)
+            val cw = (w - gap * (inRow - 1)) / inRow
+            if (measure) {
+                v.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY))
+            } else {
+                val x = c * (cw + gap)
+                val y = r * (ch + gap)
+                v.layout(x, y, x + cw, y + ch)
+            }
+        }
+    }
+
+    override fun onMeasure(ws: Int, hs: Int) {
+        val w = MeasureSpec.getSize(ws)
+        val h = MeasureSpec.getSize(hs)
+        setMeasuredDimension(w, h)
+        place(w, h, true)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        place(r - l, b - t, false)
+    }
+}
+
+/** Grosse case de menu : les textes s'adaptent à la taille de la case. */
+class MenuTile(ctx: Context, title: String, private val sub: String, accent: Int, onClick: (() -> Unit)?) : LinearLayout(ctx) {
+    private val t = ctx.label(title, 20f, accent, true).apply { maxLines = 2 }
+    private val s = ctx.label(sub, 13f, Pal.dim).apply { maxLines = 2 }
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = ctx.box(accent)
+        addView(t)
+        addView(s)
+        if (onClick != null) {
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
+    }
+
+    fun setTitle(text: String, color: Int) {
+        t.text = text
+        t.setTextColor(color)
+        background = context.box(color)
+        adapt(width, height)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        super.onSizeChanged(w, h, ow, oh)
+        adapt(w, h)
+    }
+
+    private fun adapt(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        val pad = (Math.min(w, h) * 0.12f).toInt()
+        setPadding(pad, pad / 3, pad, pad / 3)
+        val sp = context.spPx(1f) * Pal.scale
+        var tpx = Math.max(sp * 13, Math.min(sp * 28, h * 0.24f))
+        val p = Paint(t.paint)
+        p.textSize = tpx
+        val need = p.measureText(t.text.toString())
+        val avail = (w - pad * 2).toFloat()
+        if (need > avail * 1.8f) tpx = tpx * avail * 1.8f / need
+        if (Math.abs(t.textSize - tpx) > 0.5f) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, tpx)
+        val spx = Math.max(sp * 10, Math.min(sp * 15, h * 0.11f))
+        if (Math.abs(s.textSize - spx) > 0.5f) s.setTextSize(TypedValue.COMPLEX_UNIT_PX, spx)
+        s.visibility = if (sub.isEmpty() || h < context.dp(70)) GONE else VISIBLE
+    }
+}
+
+/** Un bloc : nom + valeur instantanée en gros ; courbe qui remplit la place (texte long : sur plusieurs lignes). */
 class SignalBlock(
     ctx: Context, val name: String, title: String, private val unit: String, color: Int, val isText: Boolean
 ) : LinearLayout(ctx) {
@@ -202,7 +334,9 @@ class SignalBlock(
         maxLines = 2
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    private val value = ctx.label("--", 22f, color, true).apply { maxLines = 1 }
+    private val value = ctx.label("--", 22f, color, true).apply {
+        if (isText) { maxLines = 4; gravity = Gravity.CENTER } else maxLines = 1
+    }
     private val chart = ChartView(ctx)
 
     init {
@@ -210,11 +344,16 @@ class SignalBlock(
         background = ctx.box()
         setPadding(ctx.dp(10), ctx.dp(6), ctx.dp(10), ctx.dp(6))
         chart.color = color
-        val head = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(titleView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        head.addView(value)
-        addView(head)
-        if (!isText) addView(chart, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        if (isText) {
+            addView(titleView)
+            addView(value, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        } else {
+            val head = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+            head.addView(titleView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            head.addView(value)
+            addView(head)
+            addView(chart, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        }
     }
 
     /** Surbrillance pendant un glisser-déposer. */
@@ -229,13 +368,17 @@ class SignalBlock(
             else -> niceValue(shown) + " " + unit
         }
         value.text = txt
-        val minPx = context.spPx(12f)
-        val maxPx = context.spPx(if (isText) 18f else 34f)
-        val byHeight = if (height > 0) height * 0.2f else maxPx
-        val byWidth = if (width > 0) width * 0.62f / Math.max(4f, txt.length * 0.6f) else maxPx
-        value.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(minPx, Math.min(maxPx, Math.min(byHeight, byWidth))))
+        val sp = context.spPx(1f) * Pal.scale
+        if (isText) {
+            val px = Math.max(sp * 12, Math.min(sp * 24, Math.min(height * 0.2f, width * 0.09f)))
+            value.setTextSize(TypedValue.COMPLEX_UNIT_PX, px)
+        } else {
+            val byHeight = if (height > 0) height * 0.2f else sp * 34
+            val byWidth = if (width > 0) width * 0.62f / Math.max(4f, txt.length * 0.6f) else sp * 34
+            value.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(sp * 12, Math.min(sp * 34, Math.min(byHeight, byWidth))))
+        }
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_PX,
-            Math.max(context.spPx(10f), Math.min(context.spPx(14f), if (height > 0) height * 0.075f else context.spPx(12f))))
+            Math.max(sp * 10, Math.min(sp * 14, if (height > 0) height * 0.075f else sp * 12)))
         if (!isText) {
             chart.pts = pts
             chart.windowMs = windowMs

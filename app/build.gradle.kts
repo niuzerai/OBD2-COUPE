@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         applicationId = "com.coupeobd"
-        minSdk = 29
+        minSdk = 26
         targetSdk = 34
         versionCode = 1
         versionName = "0.1"

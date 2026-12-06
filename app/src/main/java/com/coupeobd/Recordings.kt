@@ -6,14 +6,17 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class Recording(val uri: Uri, val name: String, val size: Long, val dateMs: Long) {
+data class Recording(val uri: Uri, val name: String, val size: Long, val dateMs: Long, val file: File? = null) {
     val label: String
         get() {
             val d = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE).format(Date(dateMs))
@@ -21,10 +24,21 @@ data class Recording(val uri: Uri, val name: String, val size: Long, val dateMs:
         }
 }
 
-/** Liste, ouvre, partage et supprime les CSV de Téléchargements/CoupeOBD. */
+/** Liste, ouvre, partage et supprime les CSV enregistrés par l'appli. */
 object Recordings {
 
-    fun list(context: Context): List<Recording> {
+    fun list(context: Context): List<Recording> =
+        if (Build.VERSION.SDK_INT >= 29) listMediaStore(context) else listFiles(context)
+
+    private fun listFiles(context: Context): List<Recording> {
+        val files = CsvRecorder.legacyDir(context).listFiles { f -> f.name.endsWith(".csv") } ?: return emptyList()
+        return files.sortedByDescending { it.lastModified() }.map {
+            Recording(FileProvider.getUriForFile(context, context.packageName + ".fileprovider", it),
+                it.name, it.length(), it.lastModified(), it)
+        }
+    }
+
+    private fun listMediaStore(context: Context): List<Recording> {
         val result = ArrayList<Recording>()
         val projection = arrayOf(
             MediaStore.Downloads._ID,
@@ -80,12 +94,17 @@ object Recordings {
             putExtra(Intent.EXTRA_SUBJECT, r.name)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        activity.startActivity(Intent.createChooser(i, "Partager"))
+        try {
+            activity.startActivity(Intent.createChooser(i, "Partager"))
+        } catch (e: Exception) {
+            Toast.makeText(activity, "Aucune appli pour partager.", Toast.LENGTH_LONG).show()
+        }
     }
 
     fun delete(context: Context, r: Recording): Boolean =
         try {
-            context.contentResolver.delete(r.uri, null, null) > 0
+            val f = r.file
+            if (f != null) f.delete() else context.contentResolver.delete(r.uri, null, null) > 0
         } catch (e: Exception) {
             false
         }

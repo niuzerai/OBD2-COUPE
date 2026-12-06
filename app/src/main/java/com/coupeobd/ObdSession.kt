@@ -96,6 +96,7 @@ class ObdSession(
     private val startMs = System.currentTimeMillis()
     private var recStartMs = 0L
     private var liveStartMs = 0L
+    private var lastProto = "0"
     private var reads = 0L
     private var prevSpeed: Double? = null
     private var prevSpeedT = 0L
@@ -230,11 +231,26 @@ class ObdSession(
         status = "Initialisation de l'adaptateur..."
         send("ATZ", 5000)
         sleep(200)
-        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATSP0")) send(c, 3000)
-        status = "Recherche du calculateur..."
-        val r = send("0100", 25000)
-        val ok = r != null && cleanLines(r).any { it.startsWith("4100") }
+        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0")) send(c, 3000)
+        // protocole automatique d'abord, puis chaque protocole OBD-II (CAN, K-line, J1850) si l'automatique échoue
+        val order = (listOf(lastProto) + listOf("0", "6", "7", "8", "9", "5", "4", "3", "2", "1")).distinct()
+        var ok = false
+        for (p in order) {
+            status = if (p == "0") "Recherche du protocole (automatique)..." else "Essai du protocole $p..."
+            send("ATSP$p", 3000)
+            val r = send("0100", if (p == "0") 25000 else 12000)
+            if (r != null && cleanLines(r).any { it.startsWith("4100") }) {
+                ok = true
+                lastProto = p
+                break
+            }
+        }
         if (!ok) throw IOException("Le calculateur ne répond pas. Mets le contact, démarre le moteur ou réessaie.")
+        if (lastProto == "0") {
+            // mémorise le protocole trouvé pour reconnecter plus vite
+            val n = send("ATDPN", 2000)?.let { cleanLines(it).firstOrNull() }?.removePrefix("A")
+            if (n != null && n.length == 1 && n[0] in '1'..'9') lastProto = n
+        }
         val p = send("ATDP", 3000)
         protocolName = p?.split('\r', '\n')?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }
             ?.removePrefix("AUTO, ") ?: "-"
@@ -555,7 +571,7 @@ class ObdSession(
             val n = recorder.lines
             val name = recorder.fileName
             recorder.close()
-            message = "Enregistrement terminé : Téléchargements/VroumVroumScan/$name ($n lignes)"
+            message = "Enregistrement terminé : ${CsvRecorder.folderLabel()}/$name ($n lignes)"
         }
         recording = false
     }
