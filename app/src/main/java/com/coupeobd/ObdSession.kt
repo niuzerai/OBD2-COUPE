@@ -108,6 +108,27 @@ class ObdSession(
     fun startRecording() { recRequest = 1 }
     fun stopRecording() { recRequest = 2 }
 
+    // --- tâches exclusives demandées par d'autres modules (ex. défauts moteur) : exécutées ici, une à la fois ---
+    private val jobs = java.util.concurrent.ConcurrentLinkedQueue<(ElmPort) -> Unit>()
+    private val port = object : ElmPort {
+        override val demo: Boolean get() = this@ObdSession.demo
+        override val isCan: Boolean get() = protocolName.contains("CAN")
+        override fun send(cmd: String, timeoutMs: Long): String? = this@ObdSession.send(cmd, timeoutMs)
+    }
+
+    fun submit(job: (ElmPort) -> Unit): Boolean {
+        if (link != Link.CONNECTED || !isAlive) return false
+        jobs.add(job)
+        return true
+    }
+
+    private fun runJobs() {
+        while (true) {
+            val job = jobs.poll() ?: return
+            try { job(port) } catch (e: Exception) { /* le module gère ses erreurs : la lecture ne plante jamais */ }
+        }
+    }
+
     fun shutdown() {
         stopFlag = true
         try { socket?.close() } catch (e: IOException) { }
@@ -408,7 +429,7 @@ class ObdSession(
         if (liveStartMs == 0L) liveStartMs = System.currentTimeMillis()
         while (!stopFlag) {
             val todo = defs.filter { (cycle + it.pid) % period(it) == 0 }
-            if (todo.isEmpty()) sleep(50)
+            if (todo.isEmpty()) { runJobs(); sleep(50) }
             for (chunk in todo.filter { it.len > 0 }.chunked(max(1, batchSize))) {
                 if (stopFlag) return
                 handleRecRequest()
@@ -545,6 +566,7 @@ class ObdSession(
 
     private fun handleRecRequest() {
         handleCapsRequest()
+        runJobs()
         when (recRequest) {
             1 -> {
                 recRequest = 0

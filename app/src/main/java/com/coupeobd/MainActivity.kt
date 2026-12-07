@@ -93,6 +93,7 @@ class MainActivity : AppCompatActivity() {
         Triple("home", "ACCUEIL", "🏠"),
         Triple("graphs", "GRAPHIQUES", "📈"),
         Triple("caps", "TESTS & CAPACITÉS", "🧪"),
+        Triple("dtc", "DÉFAUTS MOTEUR", "🔧"),
         Triple("records", "ENREGISTREMENTS", "📁"),
         Triple("settings", "PARAMÈTRES", "⚙️")
     )
@@ -217,9 +218,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildNav(horizontal: Boolean): View {
-        val short = mapOf("home" to "Accueil", "graphs" to "Graphiques", "caps" to "Tests", "records" to "Fichiers", "settings" to "Réglages")
+        val short = mapOf("home" to "Accueil", "graphs" to "Graphiques", "caps" to "Tests", "dtc" to "Défauts", "records" to "Fichiers", "settings" to "Réglages")
         val hDp = resources.configuration.screenHeightDp
-        val itemH = (hDp - 40) / 5f
+        val itemH = (hDp - 40) / navList().size
         val showLabel = horizontal || itemH >= 56
         val iconSp = if (horizontal) 22f else Math.max(18f, Math.min(28f, itemH * 0.42f))
         val d = LinearLayout(this).apply {
@@ -254,6 +255,7 @@ class MainActivity : AppCompatActivity() {
             "connect" -> ConnectScreen()
             "graphs" -> GraphsScreen()
             "caps" -> CapsScreen()
+            "dtc" -> DtcScreen()
             "records" -> RecordsScreen()
             "settings" -> SettingsScreen()
             else -> HomeScreen()
@@ -345,6 +347,7 @@ class MainActivity : AppCompatActivity() {
             grid.addView(MenuTile(c, "Adaptateur Bluetooth", "Connecter ou changer d'adaptateur", Pal.cyan) { show("connect") })
             grid.addView(MenuTile(c, "Graphiques", "Valeurs en direct, courbes, enregistrement", Pal.pink) { show("graphs") })
             grid.addView(MenuTile(c, "Tests & capacités", "Ce que le calculateur accepte", Pal.warn) { show("caps") })
+            grid.addView(MenuTile(c, "Défauts moteur", "Lire et effacer les codes", Pal.bad) { show("dtc") })
             grid.addView(MenuTile(c, "Enregistrements", "Retrouver, ouvrir ou partager tes CSV", Pal.violet) { show("records") })
             grid.addView(MenuTile(c, "Paramètres", "Thème, orientation, taille, options", Pal.ok) { show("settings") })
             statusTile = MenuTile(c, "", "", Pal.edge) { show("connect") }
@@ -708,6 +711,13 @@ class MainActivity : AppCompatActivity() {
             else s.message.ifEmpty { "%.1f valeurs/s".format(s.rate) }
             info.setTextColor(if (s.recording) Pal.pink else Pal.dim)
         }
+    }
+
+    // ---------------------------------------------------------------- DÉFAUTS MOTEUR (écran : voir DtcUi.kt)
+    inner class DtcScreen : Screen("Défauts moteur") {
+        private val ui = DtcUi(this@MainActivity) { show("connect") }
+        override fun build(): View = ui.build()
+        override fun tick() = ui.tick()
     }
 
     // ---------------------------------------------------------------- TESTS & CAPACITÉS
