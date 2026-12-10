@@ -42,6 +42,8 @@ object Prefs {
     )
     fun speedMode(c: Context) = p(c).getInt("speed", 1)
     fun setSpeedMode(c: Context, v: Int) = p(c).edit().putInt("speed", v).apply()
+    fun earlyReturn(c: Context) = p(c).getBoolean("early_return", false)
+    fun setEarlyReturn(c: Context, v: Boolean) = p(c).edit().putBoolean("early_return", v).apply()
     fun batching(c: Context) = p(c).getBoolean("batching", true)
     fun setBatching(c: Context, v: Boolean) = p(c).edit().putBoolean("batching", v).apply()
     val SCALES = floatArrayOf(0.8f, 1f, 1.25f, 1.5f)

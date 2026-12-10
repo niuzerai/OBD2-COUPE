@@ -76,6 +76,7 @@ class ObdSession(
     @Volatile var caps: List<CapResult> = emptyList()
     @Volatile var capsBusy = false
     @Volatile private var capsRequest = false
+    @Volatile var earlyReturn = false                // réponse anticipée de l'ELM327 (réglage)
     @Volatile var focus: Set<String> = emptySet()   // valeurs affichées à l'écran : lues en priorité
     @Volatile var speedMode = 1                      // 0 = tout à chaque tour, 1 = équilibré, 2 = rapide
     @Volatile private var stopFlag = false
@@ -383,7 +384,11 @@ class ObdSession(
 
     private fun readSingle(d: PidDef) {
         if (demo) { readDemo(d); return }
-        val resp = send(String.format("01%02X", d.pid), 6000)
+        var resp = send(String.format("01%02X", d.pid) + (if (earlyReturn) "1" else ""), 6000)
+        if (earlyReturn && resp != null && resp.contains('?')) {      // adaptateur incompatible : retour au mode normal
+            earlyReturn = false
+            resp = send(String.format("01%02X", d.pid), 6000)
+        }
         val data = resp?.let { parse(it, setOf(d.pid))[d.pid] }
         if (data != null && data.size >= max(d.len, 1)) store(d, data) else miss()
     }

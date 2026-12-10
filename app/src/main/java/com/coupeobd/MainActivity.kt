@@ -69,6 +69,7 @@ class MainActivity : AppCompatActivity() {
             screen?.tick()
             AppState.session?.let {
                 it.speedMode = Prefs.speedMode(this@MainActivity)
+                it.earlyReturn = Prefs.earlyReturn(this@MainActivity)
                 if (screenName != "graphs") it.focus = emptySet()
             }
             dockDot?.setTextColor(statusInfo().second)
@@ -94,6 +95,7 @@ class MainActivity : AppCompatActivity() {
         Triple("graphs", "GRAPHIQUES", "📈"),
         Triple("caps", "TESTS & CAPACITÉS", "🧪"),
         Triple("dtc", "DÉFAUTS MOTEUR", "🔧"),
+        Triple("bench", "TEST DE DÉBIT", "⏱️"),
         Triple("records", "ENREGISTREMENTS", "📁"),
         Triple("settings", "PARAMÈTRES", "⚙️")
     )
@@ -218,10 +220,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildNav(horizontal: Boolean): View {
-        val short = mapOf("home" to "Accueil", "graphs" to "Graphiques", "caps" to "Tests", "dtc" to "Défauts", "records" to "Fichiers", "settings" to "Réglages")
+        val short = mapOf("home" to "Accueil", "graphs" to "Graphiques", "caps" to "Tests", "dtc" to "Défauts", "bench" to "Débit", "records" to "Fichiers", "settings" to "Réglages")
         val hDp = resources.configuration.screenHeightDp
         val itemH = (hDp - 40) / navList().size
-        val showLabel = horizontal || itemH >= 56
+        val showLabel = if (horizontal) resources.configuration.screenWidthDp / navList().size >= 62 else itemH >= 56
         val iconSp = if (horizontal) 22f else Math.max(18f, Math.min(28f, itemH * 0.42f))
         val d = LinearLayout(this).apply {
             orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
@@ -256,6 +258,7 @@ class MainActivity : AppCompatActivity() {
             "graphs" -> GraphsScreen()
             "caps" -> CapsScreen()
             "dtc" -> DtcScreen()
+            "bench" -> BenchScreen()
             "records" -> RecordsScreen()
             "settings" -> SettingsScreen()
             else -> HomeScreen()
@@ -348,6 +351,7 @@ class MainActivity : AppCompatActivity() {
             grid.addView(MenuTile(c, "Graphiques", "Valeurs en direct, courbes, enregistrement", Pal.pink) { show("graphs") })
             grid.addView(MenuTile(c, "Tests & capacités", "Ce que le calculateur accepte", Pal.warn) { show("caps") })
             grid.addView(MenuTile(c, "Défauts moteur", "Lire et effacer les codes", Pal.bad) { show("dtc") })
+            grid.addView(MenuTile(c, "Test de débit", "Qu'est-ce qui limite la vitesse ?", Pal.violet) { show("bench") })
             grid.addView(MenuTile(c, "Enregistrements", "Retrouver, ouvrir ou partager tes CSV", Pal.violet) { show("records") })
             grid.addView(MenuTile(c, "Paramètres", "Thème, orientation, taille, options", Pal.ok) { show("settings") })
             statusTile = MenuTile(c, "", "", Pal.edge) { show("connect") }
@@ -720,6 +724,13 @@ class MainActivity : AppCompatActivity() {
         override fun tick() = ui.tick()
     }
 
+    // ---------------------------------------------------------------- TEST DE DÉBIT (écran : voir BenchUi.kt)
+    inner class BenchScreen : Screen("Test de débit") {
+        private val ui = BenchUi(this@MainActivity) { show("connect") }
+        override fun build(): View = ui.build()
+        override fun tick() = ui.tick()
+    }
+
     // ---------------------------------------------------------------- TESTS & CAPACITÉS
     inner class CapsScreen : Screen("Tests & capacités") {
         private lateinit var box: LinearLayout
@@ -872,6 +883,8 @@ class MainActivity : AppCompatActivity() {
             col.addView(label("La lecture rapide est testée à chaque connexion : si le calculateur ne la supporte pas, elle est désactivée automatiquement. Changement pris en compte à la prochaine connexion.", 12f, Pal.dim), lp(bottom = 12))
             col.addView(label("ANDROID AUTO", 14f, Pal.cyan, true), lp(top = 8, bottom = 4))
             col.addView(label("Sur le téléphone : ouvre l'appli Android Auto, touche 10 fois « Version » pour activer le mode développeur, puis menu ⋮ > Paramètres pour développeurs > coche « Sources inconnues ». Reconnecte-toi à la voiture : VroumVroumScan apparaît dans la liste des applis, avec les valeurs de l'onglet Perso (6 maximum) et un bouton REC. Il faut avoir choisi l'adaptateur au moins une fois dans l'appli.", 12f, Pal.dim), lp(bottom = 12))
+            col.addView(toggle("Réponse anticipée de l'adaptateur (expérimental)", Prefs.earlyReturn(c)) { Prefs.setEarlyReturn(c, it) }, lp(bottom = 4))
+            col.addView(label("Précise à l'adaptateur le nombre de réponses attendues : il n'attend plus le délai complet. À activer si le Test de débit le recommande ; repli automatique si l'adaptateur ne la supporte pas.", 13f, Pal.dim), lp(bottom = 12))
             col.addView(label("Les fichiers sont enregistrés dans " + CsvRecorder.folderLabel() + ". Les valeurs que ta voiture ne mesure pas restent vides dans le CSV.", 12f, Pal.dim), lp())
             return ScrollView(c).apply { addView(col) }
         }
